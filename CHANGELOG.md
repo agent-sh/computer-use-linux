@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `type_text` through RemoteDesktop portal keysyms (GNOME Wayland and other portal sessions) sends a newline as Return instead of Linefeed, which text widgets ignore, so line breaks no longer vanish from the typed text. The X11 route had the same fault ([#247](https://github.com/agent-sh/computer-use-linux/issues/247)) ([#533](https://github.com/agent-sh/computer-use-linux/issues/533)).
+- `type_text` through RemoteDesktop portal keysyms (GNOME Wayland and other portal sessions) sends a newline as Return instead of Linefeed, which text widgets ignore, so line breaks no longer vanish from the typed text. A CRLF pair types one Return, as on the X11 route. The X11 route had the same fault ([#247](https://github.com/agent-sh/computer-use-linux/issues/247)) ([#533](https://github.com/agent-sh/computer-use-linux/issues/533)).
 
 ## [0.7.66] - 2026-11-27
 
