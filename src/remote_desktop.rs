@@ -746,7 +746,13 @@ fn parse_xrandr_monitor_geometry(value: &str) -> Option<LogicalMonitor> {
 pub fn keysyms_for_text(text: &str) -> Result<Vec<i32>> {
     text.chars()
         .map(|ch| {
-            let keysym = Keysym::from_char(ch);
+            // xkeysym maps '\n' to Linefeed (0xff0a). Text widgets ignore
+            // that key, so the line break vanishes; type Return as the other
+            // routes do. '\r' already maps to Return.
+            let keysym = match ch {
+                '\n' => Keysym::Return,
+                ch => Keysym::from_char(ch),
+            };
             if keysym == Keysym::NoSymbol {
                 bail!(
                     "character U+{:04X} cannot be represented as an X11 keysym",
@@ -2698,6 +2704,22 @@ mod tests {
         assert_eq!(
             keysyms_for_text("ä€😉").expect("non-ASCII text should map to keysyms"),
             vec![key::adiaeresis as i32, key::EuroSign as i32, 0x0101_F609]
+        );
+    }
+
+    #[test]
+    fn keysyms_for_line_breaks_use_return() {
+        assert_eq!(
+            keysyms_for_text("a\nb\rc\td").expect("line breaks should map to keysyms"),
+            vec![
+                key::a as i32,
+                key::Return as i32,
+                key::b as i32,
+                key::Return as i32,
+                key::c as i32,
+                key::Tab as i32,
+                key::d as i32,
+            ]
         );
     }
 
