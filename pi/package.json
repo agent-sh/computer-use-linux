@@ -21,8 +21,9 @@
   },
   "overrides": {
     "undici": "8.12.2",
+    "cross-spawn": "7.1.2",
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.3"
+      "minimatch": "11.0.10"
     }
   }
 }

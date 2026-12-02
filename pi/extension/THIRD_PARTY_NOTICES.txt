@@ -443,7 +443,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 
 ==============================================================================
-cross-spawn@7.0.6 (MIT)
+cross-spawn@7.1.2 (MIT)
 ==============================================================================
 The MIT License (MIT)
 
