@@ -341,15 +341,20 @@ The `-gnu` builds need glibc 2.28 or newer; the `-musl` builds (`target=x86_64-u
 - Latest release: <https://github.com/agent-sh/computer-use-linux/releases/latest>
 
 ```bash
-target=x86_64-unknown-linux-gnu
-base=https://github.com/agent-sh/computer-use-linux/releases/latest/download
-for binary in computer-use-linux computer-use-linux-cosmic computer-use-linux-indicator; do
-  asset="$binary-$target"
-  curl -L -O "$base/$asset"
-  curl -L -O "$base/$asset.sha256"
-  sha256sum -c "$asset.sha256"
-  install -D -m 0755 "$asset" "$HOME/.local/bin/$binary"
-done
+(
+  set -e
+  target=x86_64-unknown-linux-gnu
+  base=https://github.com/agent-sh/computer-use-linux/releases/download/v0.7.67
+  for binary in computer-use-linux computer-use-linux-cosmic computer-use-linux-indicator; do
+    asset="$binary-$target"
+    curl -fsSLO "$base/$asset"
+    curl -fsSLO "$base/$asset.sha256"
+    sha256sum -c "$asset.sha256"
+  done
+  for binary in computer-use-linux computer-use-linux-cosmic computer-use-linux-indicator; do
+    install -D -m 0755 "$binary-$target" "$HOME/.local/bin/$binary"
+  done
+)
 ```
 
 You will still need AT-SPI enabled (`computer-use-linux setup`) and one input backend reported ready by `doctor` (start `ydotoold` only when using the ydotool fallback).
@@ -477,7 +482,7 @@ Restart Claude Desktop. The tools should appear in the tools list.
 pi install git:github.com/agent-sh/computer-use-linux@v0.7.67
 ```
 
-Restart Pi or run `/reload`. The package exposes one small loader initially;
+Keep the tagged Git source above when reinstalling or migrating an existing Pi package while npm publishing is blocked. Restart Pi or run `/reload`. The package exposes one small loader initially;
 the real tools keep their upstream schemas and are enabled only when Computer
 Use is needed:
 
