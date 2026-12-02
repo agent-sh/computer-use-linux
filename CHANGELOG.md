@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Update the Pi and schema-check dependencies to minimatch 11.0.10 (GHSA-cf2h-pxjq-68xw) and cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m), both pinned exactly by the Pi agent packages and so forced through `overrides`. The bundled MCP client carries cross-spawn and is regenerated.
+
 ## [0.7.66] - 2026-11-27
 
 ### Changed
