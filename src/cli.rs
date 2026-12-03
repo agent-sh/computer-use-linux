@@ -32,6 +32,15 @@ const SUBCOMMANDS: &[Subcommand] = &[
         hidden: false,
     },
     Subcommand {
+        name: "actp",
+        arguments: "[--plan PLAN | --stdio] [--caller PRINCIPAL]",
+        required: 0,
+        allowed: 0,
+        summary: "Run Linux desktop tools through the ACTP broker (one-shot plan or JSON-lines stdio).",
+        details: "Executes sandbox-free, total-functional ACTP-IR plans against desktop.* tools with Dual-Lattice IFC and an HMAC-authenticated cap:// memory bus. Pass --plan PLAN for a single plan, --stdio for JSON-lines broker mode (find/run/stats), or neither to print the ACTP tool catalog. Use --caller PRINCIPAL to set the IFC caller principal.",
+        hidden: false,
+    },
+    Subcommand {
         name: "doctor",
         arguments: "",
         required: 0,
@@ -172,6 +181,9 @@ fn parse_invocation(arguments: &[String]) -> Result<Invocation, UsageError> {
     // `mcp --listen ADDR:PORT` and `--allowed-host NAME` are the only options that take a value.
     let mut listen = None;
     let mut allowed_hosts = Vec::new();
+    let mut actp_plan = None;
+    let mut actp_stdio = false;
+    let mut actp_caller = None;
     if subcommand.name == "mcp" {
         if let Some(at) = rest[..options_end]
             .iter()
@@ -197,6 +209,41 @@ fn parse_invocation(arguments: &[String]) -> Result<Invocation, UsageError> {
         }
         if listen.is_none() && !allowed_hosts.is_empty() {
             return Err(error("'--allowed-host' needs --listen".to_string()));
+        }
+    }
+    if subcommand.name == "actp" {
+        if let Some(at) = rest[..options_end]
+            .iter()
+            .position(|argument| argument == "--plan")
+        {
+            if at + 1 >= options_end {
+                return Err(error("'--plan' needs PLAN".to_string()));
+            }
+            actp_plan = Some(rest.remove(at + 1));
+            rest.remove(at);
+            options_end -= 2;
+        }
+        if let Some(at) = rest[..options_end]
+            .iter()
+            .position(|argument| argument == "--stdio")
+        {
+            actp_stdio = true;
+            rest.remove(at);
+            options_end -= 1;
+        }
+        if let Some(at) = rest[..options_end]
+            .iter()
+            .position(|argument| argument == "--caller")
+        {
+            if at + 1 >= options_end {
+                return Err(error("'--caller' needs PRINCIPAL".to_string()));
+            }
+            actp_caller = Some(rest.remove(at + 1));
+            rest.remove(at);
+            options_end -= 2;
+        }
+        if actp_plan.is_some() && actp_stdio {
+            return Err(error("use only one of '--plan' and '--stdio'".to_string()));
         }
     }
     if let Some(option) = rest[..options_end]
@@ -236,6 +283,11 @@ fn parse_invocation(arguments: &[String]) -> Result<Invocation, UsageError> {
     // After the count check, so a bare address without --listen stays an error.
     positionals.extend(listen);
     positionals.extend(allowed_hosts);
+    if subcommand.name == "actp" {
+        positionals.push(if actp_stdio { "1".to_string() } else { "0".to_string() });
+        positionals.push(actp_plan.unwrap_or_default());
+        positionals.push(actp_caller.unwrap_or_default());
+    }
     Ok(Invocation::Run(subcommand, positionals))
 }
 
@@ -331,6 +383,12 @@ pub(crate) async fn run_from_env() -> Result<()> {
 
     match subcommand.name {
         "mcp" => server::serve_mcp(listen).await,
+        "actp" => {
+            let stdio = positionals.first().map(|s| s == "1").unwrap_or(false);
+            let plan = positionals.get(1).filter(|s| !s.is_empty()).cloned();
+            let caller = positionals.get(2).filter(|s| !s.is_empty()).cloned();
+            crate::actp::run_actp_cli(plan, stdio, caller).await
+        }
         "guard-accessibility" => crate::accessibility_guard::run().await,
         "doctor" => {
             let report = diagnostics::doctor_report();

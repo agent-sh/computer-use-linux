@@ -18,6 +18,28 @@
 
 `computer-use-linux` gives AI agents real, structured control of a local Linux desktop: semantic AT-SPI accessibility trees, bounded screenshots, compositor-aware window targeting, Wayland/X11 input synthesis, and single-round-trip post-action verification across **GNOME, KDE Plasma/KWin, Hyprland, niri, COSMIC, i3, Sway, labwc and other wlroots compositors, and X11/EWMH**, plus a click-through on-screen activity indicator on GNOME and on Wayland compositors with wlr-layer-shell.
 
+## ACTP Support (Algebraic Capability Transport Protocol)
+
+This fork integrates the pure-Rust **ACTP** broker (`actp-rs`) directly into `computer-use-linux`, providing a sandbox-free, total-functional alternative to exposing 24 MCP tool schemas or running an unsandboxed Node.js REPL:
+
+- **2-Primitive Kernel (`actp_find`, `actp_run`):** Discover `desktop.*` tools via zero-neural-weight `ACTP-SGIE` semantic search (`catalog`, `compact`, `full`) and execute multi-step `ACTP-IR` plans in a single turn.
+- **Out-of-Band `cap://` Memory Bus:** Large AT-SPI accessibility trees and desktop outputs stay in the 128-bit HMAC-authenticated `CASHeap` while `ACTP-IR` pipes (`filter`, `select`, `sort`, `group_count`, `slice`, `count`) and `get(obj, "field")` return only what the agent needs.
+- **Dual-Lattice IFC:** Screen/AT-SPI observation tools (`desktop.get_app_state`, `desktop.get_tree_page`, `desktop.screenshot`) are labeled `UNTRUSTED` so untrusted UI content cannot flow into `HighRisk` sinks (`desktop.run_shell`).
+- **Two Transport Modes:**
+  - **MCP Hybrid Mode:** `COMPUTER_USE_LINUX_ENABLE_ACTP=1 computer-use-linux mcp` exposes `actp_find` and `actp_run` alongside standard MCP tools (supported on both stdio and `--listen` HTTP).
+  - **MCP 2-Primitive ACTP-Only Mode:** `COMPUTER_USE_LINUX_ACTP_ONLY=1 computer-use-linux mcp` exposes **only** `actp_find` and `actp_run`.
+  - **Native ACTP CLI / JSON-Lines Stdio:**
+    ```bash
+    # Print ACTP tool catalog
+    computer-use-linux actp
+
+    # Execute a one-shot ACTP-IR plan
+    computer-use-linux actp --plan 'd = desktop.doctor(); return get(d, "readiness")'
+
+    # Run JSON-lines ACTP stdio broker (supports "find", "run", and "stats")
+    printf '{"op":"find","query":"list windows","detail":"compact","k":3}\n' | computer-use-linux actp --stdio
+    ```
+
 ## Quick start
 
 npm still serves 0.7.64. Until npm publishing is fixed, install 0.7.67 with `cargo install --locked computer-use-linux` or download the binaries for your architecture from [GitHub Releases](https://github.com/agent-sh/computer-use-linux/releases/latest). The Claude Code and Codex plugins below also use the GitHub release.

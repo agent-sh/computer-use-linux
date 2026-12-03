@@ -328,6 +328,8 @@ pub struct ComputerUseLinux {
     http_transport: bool,
     /// Persistent JS REPL worker for scripted desktop automation. Opt-in host code execution, like run_shell.
     repl: Arc<crate::repl::ReplSession>,
+    /// Native ACTP (Algebraic Capability Transport Protocol) broker session.
+    actp: Arc<crate::actp::ActpSession>,
 }
 
 /// The monitor layout of the cached capture. `generation` counts captures,
@@ -406,10 +408,12 @@ fn sanitize_unsigned_integer_formats(value: &mut serde_json::Value) {
 
 impl ComputerUseLinux {
     fn mcp_tool_router(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
-        self.router_with_options(
+        self.router_with_all_options(
             env::var(COMPLETION_ENABLE_ENV).as_deref() == Ok("1"),
             crate::repl::repl_enabled_for_transport(self.http_transport),
             crate::repl::repl_only_enabled(self.http_transport),
+            crate::actp::actp_enabled(),
+            crate::actp::actp_only_enabled(),
         )
     }
 
@@ -431,14 +435,30 @@ impl ComputerUseLinux {
         self.router_with_options(completion_enabled, repl_enabled, repl_only)
     }
 
+    #[cfg(test)]
     fn router_with_options(
         &self,
         completion_enabled: bool,
         repl_enabled: bool,
         repl_only: bool,
     ) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        self.router_with_all_options(completion_enabled, repl_enabled, repl_only, false, false)
+    }
+
+    pub(crate) fn router_with_all_options(
+        &self,
+        completion_enabled: bool,
+        repl_enabled: bool,
+        repl_only: bool,
+        actp_enabled: bool,
+        actp_only: bool,
+    ) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router();
-        if repl_only && repl_enabled {
+        if actp_only && actp_enabled {
+            router
+                .map
+                .retain(|name, _| matches!(name.as_ref(), "actp_find" | "actp_run"));
+        } else if repl_only && repl_enabled {
             router
                 .map
                 .retain(|name, _| matches!(name.as_ref(), "js" | "js_reset"));
@@ -452,6 +472,10 @@ impl ComputerUseLinux {
             if !repl_enabled {
                 router.map.remove("js");
                 router.map.remove("js_reset");
+            }
+            if !actp_enabled {
+                router.map.remove("actp_find");
+                router.map.remove("actp_run");
             }
         }
         for route in router.map.values_mut() {
@@ -605,6 +629,39 @@ impl ComputerUseLinux {
             ))]),
         }
     }
+
+    pub(crate) async fn dispatch_actp_tool(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> CallToolResult {
+        if name == "run_shell" {
+            if !actp_shell_enabled(self.http_transport) {
+                return CallToolResult::error(vec![ContentBlock::text(
+                    "desktop.run_shell is disabled unless COMPUTER_USE_LINUX_ENABLE_SHELL=1 on stdio",
+                )]);
+            }
+            return match serde_json::from_value::<RunShellParams>(args) {
+                Ok(params) => {
+                    let output = execute_shell(params).await;
+                    match serde_json::to_value(&output) {
+                        Ok(v) => CallToolResult::structured(v),
+                        Err(err) => CallToolResult::error(vec![ContentBlock::text(format!(
+                            "failed to serialize run_shell output: {err}"
+                        ))]),
+                    }
+                }
+                Err(err) => CallToolResult::error(vec![ContentBlock::text(format!(
+                    "invalid arguments for run_shell: {err}"
+                ))]),
+            };
+        }
+        self.dispatch_internal_tool(name, args).await
+    }
+}
+
+pub(crate) fn actp_shell_enabled(http_transport: bool) -> bool {
+    !http_transport && shell_execution_enabled()
 }
 
 #[tool_router]
@@ -4531,17 +4588,59 @@ impl ComputerUseLinux {
             worker_was_running: restarted,
         })
     }
+
+    #[tool(
+        name = "actp_find",
+        description = "Discover Linux desktop tools in the ACTP (Algebraic Capability Transport Protocol) broker using zero-neural-weight SGIE semantic search. Pass query=\"*\" or detail=\"catalog\" for namespace counts, detail=\"compact\" (default) for short signatures, or detail=\"full\" for schema fields and Dual-Lattice IFC metadata. Opt-in via COMPUTER_USE_LINUX_ENABLE_ACTP=1 or COMPUTER_USE_LINUX_ACTP_ONLY=1.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn actp_find(
+        &self,
+        Parameters(params): Parameters<crate::actp::ActpFindParams>,
+    ) -> CallToolResult {
+        CallToolResult::structured(self.actp.find(self, params))
+    }
+
+    #[tool(
+        name = "actp_run",
+        description = "Execute a sandbox-free, total-functional ACTP-IR plan across Linux desktop.* tools in a single turn with out-of-band HMAC-authenticated cap:// memory bus and Dual-Lattice IFC enforcement (opt-in via COMPUTER_USE_LINUX_ENABLE_ACTP=1 or COMPUTER_USE_LINUX_ACTP_ONLY=1). Supports pipe transforms (filter, select, sort, group_count, join, slice, count, map_template) and builtins (get, template, branch, converge, q_extract) and bounded branch()/converge() without loops, eval, or arbitrary code execution. Up to the last 2 captured screenshots return natively as MCP image blocks.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn actp_run(
+        &self,
+        Parameters(params): Parameters<crate::actp::ActpRunParams>,
+    ) -> CallToolResult {
+        self.actp.run_mcp(self, params).await
+    }
 }
 
 const DEFAULT_SERVER_INSTRUCTIONS_BODY: &str = "Begin every turn that uses Computer Use by calling get_app_state. If diagnostics report disabled GNOME accessibility, call setup_accessibility before asking the user to retry. Use list_windows/focused_window before targeted keyboard input. If readiness reports can_query_windows or can_focus_windows false on GNOME, call setup_window_targeting to install the GNOME Shell extension, then ask the user to log out and back in if the setup report says a shell reload is required. This Linux backend captures size-bounded screenshots (pixelflux when configured, grim where the compositor implements wlr-screencopy, GNOME Shell, the XDG portal, native X11, gnome-screenshot), reads AT-SPI trees with action/value metadata, invokes native AT-SPI actions, sets AT-SPI values or editable text, lists and focuses compositor windows through registered Linux window backends when the session permits it, and attaches best-effort terminal tty/process metadata to terminal windows. Click, scroll and drag try pixelflux when configured, xdotool on native X11, the uinput pointer, the RemoteDesktop portal (an open portal session, or when ydotool is absent, on COSMIC, or when forced), then ydotool outside Wayland. On Wayland a point never goes through ydotool: without uinput or the portal a coordinate action is refused; a coordinate scroll sends the move and the wheel through the uinput pointer, and an untargeted scroll sends the wheel through ydotool, or the portal without its daemon. The uinput pointer is sized to the latest full screenshot; take a new one after the desktop size changes. type_text sends literal text through pixelflux when configured (an unreachable pixelflux falls through), KDE clipboard paste on Plasma Wayland (raw ydotool when Klipper cannot be read), wtype on compatible Wayland compositors, portal keysyms on other Wayland sessions, or xdotool on X11. Portal text startup or conversion failures return an error without replaying through ydotool. GNOME preflights the complete text against every configured keyboard layout group because the background reader cannot establish the active group; rejected text goes into the target's focused editable field through AT-SPI EditableText and must read back, and otherwise can use set_value on an editable field. With paste_fallback, GNOME tries AT-SPI first and uses portal clipboard paste when no AT-SPI edit is possible, restoring every offered clipboard MIME type and leaving any newer owner unchanged; paste success confirms dispatch only. Raw ydotool text is limited to printable ASCII, tab and newline, uses US physical key positions, and requires checking the resulting field contents under the active layout. Screenshot results include width/height for the returned image plus coordinate_width/coordinate_height and scale for desktop coordinate conversion; request more detail with max_width, max_height, max_bytes, format=jpeg, quality, or a smaller target/crop instead of relying on unbounded screenshots. Mutating tools (click, type_text, press_key, scroll, drag, perform_action, set_value, activate_window, move_window, resize_window) accept optional screenshot_after (true, \"screen\", or \"window\") with format/quality/scale/max_width/max_height/max_bytes, optional screenshot_file_path (an absolute path to a new file, stdio only, refused over HTTP) to save the screenshot there instead of returning image content, and optional include_tree=true to return post-action observation in the same tool call. A failed action returns no observation, except set_value with verified=false. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data. For element-targeted actions, prefer element_index from the latest get_app_state result; click, perform_action, and set_value can also use semantic role/name/text/states selectors when the target is unique. Pass that result's snapshot_id with the index or selector: each get_app_state or include_tree tree replaces the cached one, and a call naming a replaced snapshot is refused before any input. type_text and press_key accept optional window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd selectors and refuse targeted input if focus cannot be verified. After targeted keyboard input, results append focused-element feedback from AT-SPI (role, name, editable); type_text also warns when a concrete non-terminal focus is not editable. Exact window focus alone does not suppress a missing-focus warning; only a complete scoped tree containing window/menu chrome without content makes it informational. Terminals accept keyboard input without an EditableText interface. On Hyprland, wtype passes classified nonsecret text as one literal argument after -- to avoid stdin keymap-refresh corruption; that text is visible in process arguments, so confirmed password fields are rejected (use set_value), and terminals and ambiguous fields, with or without AT-SPI, use private stdin for at most 100 Unicode characters per call (split larger input or expose accessibility). Input classification has its own 1500 ms budget, independent of the 250 ms cosmetic indicator timeout. Other compatible compositors retain stdin. The wtype path rejects NUL and more than 131071 UTF-8 bytes before focus or indicators. X11 xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state; inspect the text before pressing Enter or submitting it. A successful type_text result through a keyboard backend confirms dispatch only and leaves field contents unverified; only the GNOME AT-SPI fallback reads the field back. Re-observe the target before retrying. Screenshot, keyboard and move/resize results warn when the target window is partly or fully off-screen; click, scroll and drag results warn when a coordinate is off the screenshot or between monitors (not through pixelflux, and not for KWin element clicks, which KWin maps onto an output). move_window and resize_window, which bring a window back on-screen, work only through the GNOME Shell extension or X11/EWMH (wmctrl). scroll accepts the same window targeting and relative coordinates as click; on both, a window target is raised and focused first, and nothing is sent when focus cannot be verified. get_app_state returns a compact readiness block and compact tree nodes (null, empty and default fields left out, actions listed by name) by default; pass verbose=true for the full diagnostics dump and full nodes. Pass interactive_only=true to get only nodes with an action, editable text or a value, plus headings, status/live regions, windows and dialogs; containers are collapsed and element_index values match the full tree. A title or window_id target narrows an app that exposes several windows under one AT-SPI application root (Chromium) to that window's subtree, keeping the app's popups and dialogs. Scope get_app_state with app_name_or_bundle_identifier or a window target (window_id, pid, app_id, wm_class, title); without one it returns the whole desktop AT-SPI tree, reports tree_scoped=false, and warns in message, which can flood context. accessibility_tree_truncated=true means the node, depth, read, or time budget stopped traversal with unread elements left; recover by scoping to a narrower app or window target and raising max_nodes or max_depth (hard caps 10000 and 64), not by lowering max_nodes. A compacted tree too large to return inline comes back as its leading nodes, with accessibility_tree_partial=true, plus accessibility_tree_spill.path (absent when the file could not be written), a private JSON file with the whole tree and the same element_index values; search that file instead of requesting the tree again, or page through it with get_tree_page when files are not readable. Electron apps with only window/menu chrome may need --force-renderer-accessibility to expose renderer content.";
+
+const ACTP_ONLY_SERVER_INSTRUCTIONS: &str = "Control Linux desktop apps through the 2-primitive ACTP (Algebraic Capability Transport Protocol) kernel (`actp_find` and `actp_run`). Call `actp_find(query=\"*\", detail=\"catalog\")` or `actp_find(query=\"<intent>\")` to discover `desktop.*` tools, then execute multi-step observation, AT-SPI tree filtering, and desktop actions in a single turn with `actp_run(plan=\"...\")` using total-functional ACTP-IR pipes (`filter`, `select`, `sort`, `count`, `slice`) and `get(obj, \"field\")`. Large AT-SPI trees stay out-of-band in the HMAC-authenticated `cap://` memory bus, and Dual-Lattice IFC isolates untrusted screen content from high-risk sinks.";
 
 const REPL_ONLY_SERVER_INSTRUCTIONS: &str = "Control Linux desktop apps through the persistent desktop JavaScript REPL (`js` / `js_reset`). Start with `await desktop.getState()` or `const win = await desktop.window(titleOrApp)`. Use `win.summary()` for a compact interactive AT-SPI listing, `win.find(matcher)` / `win.clickAll(...)` / `win.waitFor(...)` / `win.type(...)` / `win.hotkey(...)` / `win.screenshot()` for multi-step workflows, `desktop.setupAccessibility()` / `desktop.setupWindowTargeting()` if diagnostics report missing setup, and `desktop.help()` for the full handle API. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data.";
 
 #[tool_handler(router = self.mcp_tool_router())]
 impl ServerHandler for ComputerUseLinux {
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        let instructions = if crate::repl::repl_only_enabled(self.http_transport) {
+        let instructions = if crate::actp::actp_only_enabled() {
+            ACTP_ONLY_SERVER_INSTRUCTIONS.to_string()
+        } else if crate::repl::repl_only_enabled(self.http_transport) {
             REPL_ONLY_SERVER_INSTRUCTIONS.to_string()
+        } else if crate::actp::actp_enabled() {
+            format!(
+                "For multi-step desktop workflows and out-of-band AT-SPI tree filtering, prefer `actp_find` + `actp_run` (sandbox-free total-functional ACTP-IR with Dual-Lattice IFC and HMAC-CAS). {DEFAULT_SERVER_INSTRUCTIONS_BODY}"
+            )
         } else if crate::repl::repl_enabled_for_transport(self.http_transport) {
             format!(
                 "For multi-step desktop workflows, prefer `js` (persistent desktop JavaScript REPL with `desktop`/`cua` window and element handles) or `run_batch` to complete chains in a single turn. {DEFAULT_SERVER_INSTRUCTIONS_BODY}"
