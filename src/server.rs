@@ -4633,7 +4633,7 @@ impl ServerHandler for ComputerUseLinux {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let instructions = if crate::actp::actp_only_enabled() {
             format!(
-                "Invoke all desktop tools via the 2-primitive ACTP kernel (`actp_find` and `actp_run`) using `desktop.<tool_name>(...)` with named arguments and ending every ACTP-IR plan with `return ...` (filter lists with `| filter(...) | select(...)` and access fields with `get(obj, \"field\")`). {DEFAULT_SERVER_INSTRUCTIONS_BODY}"
+                "Invoke all desktop tools via the 2-primitive ACTP kernel (`actp_find` and `actp_run`) using `desktop.<tool_name>(...)` with named arguments and ending every ACTP-IR plan with `return ...` (filter lists with `| filter(...) | select(...)` and access fields with `get(obj, \"field\")`). To launch any desktop GUI app (e.g. dolphin, obs, libreoffice-writer, libreoffice-draw, libreoffice-impress, blender), call `desktop.launch_app(app=\"...\")` directly instead of KRunner. {DEFAULT_SERVER_INSTRUCTIONS_BODY}"
             )
         } else if crate::repl::repl_only_enabled(self.http_transport) {
             REPL_ONLY_SERVER_INSTRUCTIONS.to_string()

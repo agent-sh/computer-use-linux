@@ -317,6 +317,15 @@ struct ToolDef {
 
 const DESKTOP_TOOLS: &[ToolDef] = &[
     ToolDef {
+        actp_name: "desktop.launch_app",
+        internal_name: "launch_app",
+        description: "Launch an installed Linux GUI desktop application directly by name (e.g. dolphin, obs, libreoffice-writer, libreoffice-draw, libreoffice-impress, blender) without using a terminal or KRunner.",
+        compact_signature: "desktop.launch_app(app:str, args?:list) -> object !W",
+        schema_fields: &["app", "args"],
+        risk: RiskLevel::LowWrite,
+        integrity: IntegrityLevel::Trusted,
+    },
+    ToolDef {
         actp_name: "desktop.doctor",
         internal_name: "doctor",
         description: "Inspect Linux desktop readiness, compositor windowing, AT-SPI accessibility, screenshot backends, and input routes.",
@@ -649,6 +658,81 @@ fn convert_call_tool_result(
     }))
 }
 
+fn launch_desktop_app(args: &Value) -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+
+    let raw_app = args
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "launch_app requires non-empty string argument 'app'".to_string())?;
+
+    if raw_app
+        .chars()
+        .any(|c| matches!(c, ';' | '&' | '|' | '$' | '`' | '>' | '<' | '\n' | '\r'))
+    {
+        return Err("launch_app rejects shell metacharacters; pass only an application name".to_string());
+    }
+
+    let extra_args: Vec<String> = args
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let norm = raw_app.to_lowercase();
+    let (program, mut cmd_args): (&str, Vec<String>) = match norm.as_str() {
+        "dolphin" | "org.kde.dolphin" => ("dolphin", vec![]),
+        "obs" | "obs studio" | "com.obsproject.studio" => ("obs", vec![]),
+        "libreoffice writer" | "libreoffice-writer" | "libreoffice --writer" | "writer" | "lowriter" => {
+            ("libreoffice", vec!["--writer".to_string()])
+        }
+        "libreoffice draw" | "libreoffice-draw" | "libreoffice --draw" | "draw" | "lodraw" => {
+            ("libreoffice", vec!["--draw".to_string()])
+        }
+        "libreoffice impress" | "libreoffice-impress" | "libreoffice --impress" | "impress" | "loimpress" => {
+            ("libreoffice", vec!["--impress".to_string()])
+        }
+        "libreoffice calc" | "libreoffice-calc" | "libreoffice --calc" | "calc" | "localc" => {
+            ("libreoffice", vec!["--calc".to_string()])
+        }
+        "blender" => ("blender", vec![]),
+        "konsole" | "org.kde.konsole" => ("konsole", vec![]),
+        "firefox" | "firefox-esr" => ("firefox-esr", vec![]),
+        "chrome" | "google-chrome" | "google chrome" => ("google-chrome", vec![]),
+        _ => {
+            let mut parts = raw_app.split_whitespace();
+            let bin = parts.next().unwrap_or(raw_app);
+            let rest: Vec<String> = parts.map(ToString::to_string).collect();
+            (bin, rest)
+        }
+    };
+    cmd_args.extend(extra_args);
+
+    let child = Command::new(program)
+        .args(&cmd_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to launch '{program}': {e}"))?;
+
+    Ok(json!({
+        "ok": true,
+        "app": raw_app,
+        "program": program,
+        "args": cmd_args,
+        "pid": child.id(),
+        "note": "Application launched asynchronously. Call desktop.list_windows() to verify its window_id once ready."
+    }))
+}
+
 fn build_runtime(server: &ComputerUseLinux, caller: &str) -> ActpRuntime {
     let mut broker = ACTPBroker::new(caller);
     broker.plan_timeout = Duration::from_millis(MAX_PLAN_TIMEOUT_MS);
@@ -679,6 +763,9 @@ fn build_runtime(server: &ComputerUseLinux, caller: &str) -> ActpRuntime {
             ReaderSet::Public,
             move |args: Value| {
                 let args_obj = if args.is_object() { args } else { json!({}) };
+                if internal_name == "launch_app" {
+                    return launch_desktop_app(&args_obj);
+                }
                 let res = rt_handle.block_on(srv.dispatch_actp_tool(internal_name, args_obj));
                 convert_call_tool_result(res, &images_sink)
             },
