@@ -20,19 +20,19 @@
 
 ## Quick start
 
-From the next npm release the npm package is `@avifen/computer-use-linux`; `@agent-sh/computer-use-linux` stays at 0.7.64, its last published version. Until that release, install 0.7.67 with `cargo install --locked computer-use-linux` or download the binaries for your architecture from [GitHub Releases](https://github.com/agent-sh/computer-use-linux/releases/latest). The Claude Code and Codex plugins below also use the GitHub release.
+Pick the setup that matches your agent or shell workflow. The npm package is `@avifen/computer-use-linux`; `@agent-sh/computer-use-linux` stays at 0.7.64 and gets no further releases for now.
 
 | Host / workflow | Install command |
 | --- | --- |
 | **Claude Code** (plugin + skill) | `claude plugin marketplace add agent-sh/computer-use-linux && claude plugin install computer-use-linux@computer-use-linux` |
 | **Codex CLI** (plugin + skill) | `codex plugin marketplace add agent-sh/computer-use-linux && codex plugin add computer-use-linux@computer-use-linux` |
-| **Pi Coding Agent** (native lazy-loaded tools) | `pi install git:github.com/agent-sh/computer-use-linux@v0.7.67` |
-| **Hermes Agent** (CLI + skill + MCP server) | `cargo install --locked computer-use-linux && hermes skills tap add agent-sh/computer-use-linux && hermes skills install agent-sh/computer-use-linux/computer-use-linux && hermes mcp add computer-use-linux --command computer-use-linux --args mcp` |
-| **CLI + any stdio MCP client** (prebuilt) | Download the binaries for your architecture from [GitHub Releases](https://github.com/agent-sh/computer-use-linux/releases/latest) and follow [Option D](#option-d-prebuilt-binaries). |
+| **Pi Coding Agent** (native lazy-loaded tools) | `pi install npm:@avifen/computer-use-linux` |
+| **Hermes Agent** (CLI + skill + MCP server) | `npm install -g @avifen/computer-use-linux && hermes skills tap add agent-sh/computer-use-linux && hermes skills install agent-sh/computer-use-linux/computer-use-linux && hermes mcp add computer-use-linux --command computer-use-linux --args mcp` |
+| **CLI + any stdio MCP client** (npm) | `npm install -g @avifen/computer-use-linux` |
 | **CLI + system setup from source** | `git clone https://github.com/agent-sh/computer-use-linux && cd computer-use-linux && ./install.sh` |
 | **Rust crate (`crates.io`)** | `cargo install computer-use-linux` |
 
-Verify desktop readiness from the shell (after installing the CLI on `PATH` via the release binaries, `./install.sh`, or `cargo install --locked computer-use-linux`):
+Verify desktop readiness from the shell (after installing the CLI on `PATH` via `npm install -g @avifen/computer-use-linux`, `./install.sh`, or `cargo install computer-use-linux`):
 
 ```bash
 computer-use-linux doctor | jq .readiness
@@ -324,7 +324,7 @@ computer-use-linux setup-window-targeting     # GNOME Shell extension
 
 ### Option C: npm wrapper (binary download)
 
-From the next npm release the package is `@avifen/computer-use-linux`. `@agent-sh/computer-use-linux` stays at 0.7.64, its last published version. For 0.7.67, use the prebuilt binaries in Option D. The npm package downloads and verifies the matching `computer-use-linux`, `computer-use-linux-cosmic`, and `computer-use-linux-indicator` binaries during install, or on first launch when npm skipped the install script (npm 12 does for scripts it was not told to allow). The wrapper wires `COMPUTER_USE_LINUX_COSMIC_HELPER` and `COMPUTER_USE_LINUX_INDICATOR_BIN` to the bundled helpers automatically.
+Good for users who already have Node.js and want a no-Rust install. The package is `@avifen/computer-use-linux`; `@agent-sh/computer-use-linux` stays at 0.7.64 and gets no further releases for now. The npm package downloads and verifies the matching `computer-use-linux`, `computer-use-linux-cosmic`, and `computer-use-linux-indicator` binaries during install, or on first launch when npm skipped the install script (npm 12 does for scripts it was not told to allow). The wrapper wires `COMPUTER_USE_LINUX_COSMIC_HELPER` and `COMPUTER_USE_LINUX_INDICATOR_BIN` to the bundled helpers automatically.
 
 ```bash
 npm install -g @avifen/computer-use-linux
@@ -479,7 +479,7 @@ Restart Claude Desktop. The tools should appear in the tools list.
 ### Pi Coding Agent
 
 ```bash
-pi install git:github.com/agent-sh/computer-use-linux@v0.7.67
+pi install npm:@avifen/computer-use-linux
 ```
 
 Keep the tagged Git source above when reinstalling or migrating an existing Pi package until `@avifen/computer-use-linux` has its first npm release. From that release, replace an install of the old name: `pi remove npm:@agent-sh/computer-use-linux`, then `pi install npm:@avifen/computer-use-linux`. Restart Pi or run `/reload`. The package exposes one small loader initially;
