@@ -393,7 +393,7 @@ const DESKTOP_TOOLS: &[ToolDef] = &[
     ToolDef {
         actp_name: "desktop.get_tree_page",
         internal_name: "get_tree_page",
-        description: "Page or search through the cached AT-SPI accessibility tree by role, name, text, offset, and limit.",
+        description: "Search or page through the full cached AT-SPI tree (use this whenever accessibility_tree_partial=true or nodes are truncated) by role, name_contains, text_contains, offset, and limit.",
         compact_signature: "desktop.get_tree_page(snapshot_id?, role?, name_contains?, text_contains?, offset?, limit?) -> object !R",
         schema_fields: &[
             "snapshot_id",
@@ -455,7 +455,7 @@ const DESKTOP_TOOLS: &[ToolDef] = &[
     ToolDef {
         actp_name: "desktop.click",
         internal_name: "click",
-        description: "Click a UI element by element_index, semantic role/name selector, or x/y coordinates.",
+        description: "Click a UI element by element_index, semantic role/name selector, or direct screen pixel x/y coordinates (use x/y with clicks=2 for desktop shortcuts, canvas, or elements without AT-SPI actions).",
         compact_signature: "desktop.click(element_index?, snapshot_id?, x?, y?, button?, clicks?, role?, name?) -> object !W",
         schema_fields: &[
             "element_index",
@@ -528,7 +528,7 @@ const DESKTOP_TOOLS: &[ToolDef] = &[
     ToolDef {
         actp_name: "desktop.press_key",
         internal_name: "press_key",
-        description: "Send a keyboard key or shortcut chord (e.g. Return, Ctrl+L, Alt+F4) to the focused or targeted window.",
+        description: "Send a keyboard key or shortcut chord (e.g. Enter, Alt+Space, Alt+F4, Ctrl+Q). Omit window_id to send to global focus such as KRunner, launchers, or popups.",
         compact_signature: "desktop.press_key(key:str, modifiers?, window_id?, title?) -> object !W",
         schema_fields: &["key", "modifiers", "window_id", "pid", "app_id", "title"],
         risk: RiskLevel::LowWrite,
@@ -537,7 +537,7 @@ const DESKTOP_TOOLS: &[ToolDef] = &[
     ToolDef {
         actp_name: "desktop.type_text",
         internal_name: "type_text",
-        description: "Type literal text into a focused or targeted window, editable element, or terminal.",
+        description: "Type literal text into a focused or targeted window, editable element, or terminal. Omit window_id to type into global focus such as KRunner, app launchers, or popups.",
         compact_signature: "desktop.type_text(text:str, window_id?, title?, delivery?, paste_fallback?) -> object !W",
         schema_fields: &[
             "text",
