@@ -482,7 +482,7 @@ Restart Claude Desktop. The tools should appear in the tools list.
 pi install npm:@avifen/computer-use-linux
 ```
 
-Keep the tagged Git source above when reinstalling or migrating an existing Pi package until `@avifen/computer-use-linux` has its first npm release. From that release, replace an install of the old name: `pi remove npm:@agent-sh/computer-use-linux`, then `pi install npm:@avifen/computer-use-linux`. Restart Pi or run `/reload`. The package exposes one small loader initially;
+To migrate an existing Pi package from the old name, run `pi remove npm:@agent-sh/computer-use-linux`, then `pi install npm:@avifen/computer-use-linux`. Restart Pi or run `/reload`. The package exposes one small loader initially;
 the real tools keep their upstream schemas and are enabled only when Computer
 Use is needed:
 
