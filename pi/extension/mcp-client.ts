@@ -197,7 +197,7 @@ export class ComputerUseMcpClient {
 			if (actualCatalogHash !== this.options.expectedCatalogHash) {
 				throw new Error(
 					"computer-use-linux tools do not match the Pi extension catalog; " +
-						"reinstall or update @agent-sh/computer-use-linux",
+						"reinstall or update @avifen/computer-use-linux",
 				);
 			}
 			if (this.closed) {

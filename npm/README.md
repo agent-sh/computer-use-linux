@@ -1,7 +1,8 @@
-# @agent-sh/computer-use-linux
+# @avifen/computer-use-linux
 
 Native Linux desktop observation and control for AI agents, published as
-[`@agent-sh/computer-use-linux`](https://www.npmjs.com/package/@agent-sh/computer-use-linux).
+[`@avifen/computer-use-linux`](https://www.npmjs.com/package/@avifen/computer-use-linux).
+Versions up to 0.7.64 are `@agent-sh/computer-use-linux`, which stays at 0.7.64.
 
 Provides:
 - **`computer-use-linux` CLI & stdio MCP server** (`computer-use-linux mcp`)
@@ -25,7 +26,7 @@ which this package also ships as `README.md`. Agents should read
 ### 1. CLI & MCP server
 
 ```bash
-npm install -g @agent-sh/computer-use-linux
+npm install -g @avifen/computer-use-linux
 computer-use-linux doctor
 ```
 
@@ -47,7 +48,7 @@ If accessibility is disabled, run `computer-use-linux setup`.
 ### 2. Pi coding agent (native tools)
 
 ```bash
-pi install npm:@agent-sh/computer-use-linux
+pi install npm:@avifen/computer-use-linux
 ```
 
 Pi gets native `computer_use_linux_*` tools with no MCP configuration. They need
@@ -76,7 +77,7 @@ want the shell CLI.
 ### 4. Hermes Agent
 
 ```bash
-npm install -g @agent-sh/computer-use-linux
+npm install -g @avifen/computer-use-linux
 hermes skills tap add agent-sh/computer-use-linux
 hermes skills install agent-sh/computer-use-linux/computer-use-linux
 hermes mcp add computer-use-linux --command computer-use-linux --args mcp

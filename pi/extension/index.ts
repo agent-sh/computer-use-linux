@@ -35,7 +35,7 @@ import {
 } from "./generated-tools.ts";
 
 const require = createRequire(import.meta.url);
-const PACKAGE_NAME = "@agent-sh/computer-use-linux";
+const PACKAGE_NAME = "@avifen/computer-use-linux";
 const ACTIVE_TOOLS_ENTRY = "computer-use-linux-active-tools";
 const LOADER_TOOL_NAME = "computer_use_linux_tools";
 const TOOL_PREFIX = "computer_use_linux_";

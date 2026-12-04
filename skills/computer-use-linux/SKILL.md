@@ -48,7 +48,7 @@ release binaries on first start. It does not put `computer-use-linux` on
 ### Pi native tools
 
 ```bash
-pi install npm:@agent-sh/computer-use-linux
+pi install npm:@avifen/computer-use-linux
 ```
 
 This enables Pi's `computer_use_linux_*` tools. It does not put
@@ -62,9 +62,12 @@ Use this when you need `computer-use-linux` on `PATH` for the commands in this
 skill.
 
 ```bash
-npm install -g @agent-sh/computer-use-linux
+npm install -g @avifen/computer-use-linux
 computer-use-linux doctor | jq .readiness
 ```
+
+The npm package was `@agent-sh/computer-use-linux` up to 0.7.64; that name
+stays at 0.7.64.
 
 Rust users can install from crates.io:
 

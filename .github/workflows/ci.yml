@@ -223,8 +223,8 @@ jobs:
           COMPUTER_USE_LINUX_LOCAL_COSMIC_HELPER="$PWD/target/debug/computer-use-linux-cosmic" \
           COMPUTER_USE_LINUX_LOCAL_INDICATOR="$PWD/target/debug/computer-use-linux-indicator" \
             npm install --prefix "$prefix" "$RUNNER_TEMP/$package" --no-audit --no-fund
-          test -x "$prefix/node_modules/@agent-sh/computer-use-linux/npm/bin/computer-use-linux-linux-x64"
-          COMPUTER_USE_LINUX_EXTENSION_PATH="$prefix/node_modules/@agent-sh/computer-use-linux/pi/extension/index.ts" \
+          test -x "$prefix/node_modules/@avifen/computer-use-linux/npm/bin/computer-use-linux-linux-x64"
+          COMPUTER_USE_LINUX_EXTENSION_PATH="$prefix/node_modules/@avifen/computer-use-linux/pi/extension/index.ts" \
           COMPUTER_USE_LINUX_USE_PACKAGED_BINARY=1 \
             npm test --prefix pi -- pi-integration.test.ts
       - name: Smoke the Pi package installed without its install script
@@ -234,7 +234,7 @@ jobs:
           prefix="$RUNNER_TEMP/pi-package-no-scripts"
           package="$(npm pack --pack-destination "$RUNNER_TEMP" --silent)"
           npm install --prefix "$prefix" "$RUNNER_TEMP/$package" --ignore-scripts --no-audit --no-fund
-          installed="$prefix/node_modules/@agent-sh/computer-use-linux"
+          installed="$prefix/node_modules/@avifen/computer-use-linux"
           test ! -e "$installed/npm/bin/computer-use-linux-linux-x64"
           COMPUTER_USE_LINUX_LOCAL_BINARY="$PWD/target/debug/computer-use-linux" \
           COMPUTER_USE_LINUX_LOCAL_COSMIC_HELPER="$PWD/target/debug/computer-use-linux-cosmic" \
@@ -446,11 +446,15 @@ jobs:
     needs: [release-binary]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    # npm trusted publishing: the registry accepts this workflow's OIDC
-    # identity, so no long-lived token can expire. It also adds provenance.
+    # NPM_TOKEN publishes the package. npm sets a trusted publisher only on
+    # a package that exists, so the first release of a new name needs the
+    # token. Once the package trusts this workflow, npm uses the workflow's
+    # OIDC identity ahead of the token and adds provenance.
     permissions:
       contents: read
       id-token: write
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

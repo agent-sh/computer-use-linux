@@ -10,14 +10,18 @@ description: "Pi coding agent setup for native computer-use-linux tools."
 Install one package:
 
 ```bash
-pi install npm:@agent-sh/computer-use-linux
+pi install npm:@avifen/computer-use-linux
 ```
 
 Restart Pi or run `/reload`. No separate MCP adapter or MCP configuration is
 required. This does not put `computer-use-linux` on `PATH`. For shell `doctor`,
 `setup`, or MCP hosts, also install the CLI with
-`npm install -g @agent-sh/computer-use-linux` or
+`npm install -g @avifen/computer-use-linux` or
 `cargo install computer-use-linux`.
+
+The package was `@agent-sh/computer-use-linux` up to 0.7.64, and that name
+stays at 0.7.64. Replace an install of it: run
+`pi remove npm:@agent-sh/computer-use-linux`, then the install command above.
 
 The integration is designed for current Pi releases with additive dynamic tool
 loading. Update Pi and installed packages when needed:
@@ -132,8 +136,8 @@ download.
 Reinstall the package if the bundled binary is missing:
 
 ```bash
-pi remove npm:@agent-sh/computer-use-linux
-pi install npm:@agent-sh/computer-use-linux
+pi remove npm:@avifen/computer-use-linux
+pi install npm:@avifen/computer-use-linux
 ```
 
 Users with a separate build can set:

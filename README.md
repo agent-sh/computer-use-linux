@@ -4,7 +4,7 @@
   <p>
     <a href="https://github.com/agent-sh/computer-use-linux/actions/workflows/ci.yml"><img src="https://github.com/agent-sh/computer-use-linux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://crates.io/crates/computer-use-linux"><img src="https://img.shields.io/crates/v/computer-use-linux.svg" alt="crates.io"></a>
-    <a href="https://www.npmjs.com/package/@agent-sh/computer-use-linux"><img src="https://img.shields.io/npm/v/@agent-sh/computer-use-linux.svg" alt="npm"></a>
+    <a href="https://www.npmjs.com/package/@avifen/computer-use-linux"><img src="https://img.shields.io/npm/v/@avifen/computer-use-linux.svg" alt="npm"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   </p>
 </div>
@@ -20,7 +20,7 @@
 
 ## Quick start
 
-npm still serves 0.7.64. Until npm publishing is fixed, install 0.7.67 with `cargo install --locked computer-use-linux` or download the binaries for your architecture from [GitHub Releases](https://github.com/agent-sh/computer-use-linux/releases/latest). The Claude Code and Codex plugins below also use the GitHub release.
+From the next npm release the npm package is `@avifen/computer-use-linux`; `@agent-sh/computer-use-linux` stays at 0.7.64, its last published version. Until that release, install 0.7.67 with `cargo install --locked computer-use-linux` or download the binaries for your architecture from [GitHub Releases](https://github.com/agent-sh/computer-use-linux/releases/latest). The Claude Code and Codex plugins below also use the GitHub release.
 
 | Host / workflow | Install command |
 | --- | --- |
@@ -42,7 +42,7 @@ computer-use-linux setup-window-targeting     # install GNOME Wayland window-con
 
 > **Plugin-only or Pi-only installs:** The Claude Code / Codex plugin launcher and `pi install` manage private cached binaries and do not add `computer-use-linux` to `PATH`. Either run the MCP `doctor` / `setup_accessibility` / `setup_window_targeting` tools (or `computer_use_linux_doctor` in Pi) directly from your agent, or also install the CLI above when you want shell subcommands on `PATH`.
 
-The Rust crate is published as [`computer-use-linux`](https://crates.io/crates/computer-use-linux) and the npm package as [`@agent-sh/computer-use-linux`](https://www.npmjs.com/package/@agent-sh/computer-use-linux). Prebuilt `x86_64` and `aarch64` Linux binaries ship with the [latest release](https://github.com/agent-sh/computer-use-linux/releases/latest). They need glibc 2.28 or newer: RHEL 8 and its rebuilds, Debian 10, Ubuntu 20.04, and anything later. On an older system, build from source with `cargo install computer-use-linux`.
+The Rust crate is published as [`computer-use-linux`](https://crates.io/crates/computer-use-linux) and the npm package as [`@avifen/computer-use-linux`](https://www.npmjs.com/package/@avifen/computer-use-linux). Prebuilt `x86_64` and `aarch64` Linux binaries ship with the [latest release](https://github.com/agent-sh/computer-use-linux/releases/latest). They need glibc 2.28 or newer: RHEL 8 and its rebuilds, Debian 10, Ubuntu 20.04, and anything later. On an older system, build from source with `cargo install computer-use-linux`.
 
 > Need an **isolated** desktop where the agent never touches your real mouse, keyboard, or focused window? Use the sibling project [**`agent-workspace-linux`**](https://github.com/agent-sh/agent-workspace-linux) alongside this one.
 
@@ -324,10 +324,10 @@ computer-use-linux setup-window-targeting     # GNOME Shell extension
 
 ### Option C: npm wrapper (binary download)
 
-The npm wrapper currently installs 0.7.64. For 0.7.67, use the prebuilt binaries in Option D until npm publishing resumes. The npm package downloads and verifies the matching `computer-use-linux`, `computer-use-linux-cosmic`, and `computer-use-linux-indicator` binaries during install, or on first launch when npm skipped the install script (npm 12 does for scripts it was not told to allow). The wrapper wires `COMPUTER_USE_LINUX_COSMIC_HELPER` and `COMPUTER_USE_LINUX_INDICATOR_BIN` to the bundled helpers automatically.
+From the next npm release the package is `@avifen/computer-use-linux`. `@agent-sh/computer-use-linux` stays at 0.7.64, its last published version. For 0.7.67, use the prebuilt binaries in Option D. The npm package downloads and verifies the matching `computer-use-linux`, `computer-use-linux-cosmic`, and `computer-use-linux-indicator` binaries during install, or on first launch when npm skipped the install script (npm 12 does for scripts it was not told to allow). The wrapper wires `COMPUTER_USE_LINUX_COSMIC_HELPER` and `COMPUTER_USE_LINUX_INDICATOR_BIN` to the bundled helpers automatically.
 
 ```bash
-npm install -g @agent-sh/computer-use-linux
+npm install -g @avifen/computer-use-linux
 computer-use-linux doctor
 ```
 
@@ -482,7 +482,7 @@ Restart Claude Desktop. The tools should appear in the tools list.
 pi install git:github.com/agent-sh/computer-use-linux@v0.7.67
 ```
 
-Keep the tagged Git source above when reinstalling or migrating an existing Pi package while npm publishing is blocked. Restart Pi or run `/reload`. The package exposes one small loader initially;
+Keep the tagged Git source above when reinstalling or migrating an existing Pi package until `@avifen/computer-use-linux` has its first npm release. From that release, replace an install of the old name: `pi remove npm:@agent-sh/computer-use-linux`, then `pi install npm:@avifen/computer-use-linux`. Restart Pi or run `/reload`. The package exposes one small loader initially;
 the real tools keep their upstream schemas and are enabled only when Computer
 Use is needed:
 
@@ -791,13 +791,14 @@ Built on top of:
 
 ## Publishing
 
-Publishing is tag-driven from GitHub Actions. crates.io needs an Actions secret:
+Publishing is tag-driven from GitHub Actions. The repository needs these Actions secrets:
 
 ```bash
 gh secret set CARGO_REGISTRY_TOKEN -R agent-sh/computer-use-linux
+gh secret set NPM_TOKEN -R agent-sh/computer-use-linux
 ```
 
-npm uses trusted publishing, so it needs no token: the package trusts this repository's `ci.yml` (`npm trust github @agent-sh/computer-use-linux --repo agent-sh/computer-use-linux --file ci.yml --allow-publish`).
+`NPM_TOKEN` publishes `@avifen/computer-use-linux`. npm sets a trusted publisher only on a package that exists, so the first release under this name needs the token. After it, `npm trust github @avifen/computer-use-linux --repo agent-sh/computer-use-linux --file ci.yml --allow-publish` lets the publish job use its OIDC identity, which npm tries before the token.
 
 Then bump the version in the release files listed in [CONTRIBUTING.md](CONTRIBUTING.md#releases), and push a `vX.Y.Z` tag. CI runs the full Rust and MCP safety gates, builds release assets for both architectures, publishes `computer-use-linux` to crates.io, and publishes the npm wrapper after the GitHub release binaries are available.
 

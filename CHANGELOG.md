@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The npm package is now `@avifen/computer-use-linux`. `@agent-sh/computer-use-linux` stays at 0.7.64: 0.7.65, 0.7.66 and 0.7.67 never reached npm, because the npm account that owns the old name cannot publish. Install with `npm install -g @avifen/computer-use-linux` or `pi install npm:@avifen/computer-use-linux`. The `computer-use-linux` command, the crate and the plugins keep their names. To move a Pi install, run `pi remove npm:@agent-sh/computer-use-linux` first.
+- The npm publish job passes the `NPM_TOKEN` secret again. npm sets a trusted publisher only on a package that exists, so the first release of the new name needs the token. Trusted publishing takes over once the new package trusts the workflow.
+
 ## [0.7.67] - 2026-12-02
 
 ### Security
