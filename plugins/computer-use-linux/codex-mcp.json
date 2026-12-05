@@ -31,7 +31,6 @@
         "XDG_DATA_HOME",
         "XDG_RUNTIME_DIR",
         "XDG_SESSION_DESKTOP",
-        "XDG_SESSION_ID",
         "XDG_SESSION_TYPE",
         "XDG_STATE_HOME",
         "YDOTOOL_SOCKET",

@@ -110,22 +110,24 @@ pub(crate) async fn capture_window(window_id: u64) -> Result<RawScreenshotCaptur
 }
 
 fn ensure_session_unlocked() -> Result<()> {
-    // cosmic-greeter creates this marker before requesting a Wayland session
-    // lock and removes it on unlock. The toplevel capture protocol can render
-    // windows without going through the compositor's lock-screen display.
-    let session = env_var("XDG_SESSION_ID")
-        .filter(|session| session.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .context("COSMIC window capture requires a valid XDG_SESSION_ID")?;
+    // Toplevel capture bypasses the compositor's lock-screen display. A
+    // greeter creates its marker before locking and removes it on unlock.
+    // Check all markers in the per-user directory: the server can connect to
+    // a graphical session that differs from the one that launched it.
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|runtime| runtime.is_absolute() && runtime.is_dir())
+        .filter(|runtime| runtime.is_absolute())
         .context("COSMIC window capture requires a valid XDG_RUNTIME_DIR")?;
-    if runtime
-        .join(format!("cosmic-greeter-{session}.lock"))
-        .try_exists()
-        .context("could not check the COSMIC session lock marker")?
+    for entry in std::fs::read_dir(runtime)
+        .context("could not read XDG_RUNTIME_DIR for COSMIC lock markers")?
     {
-        bail!("COSMIC window capture is unavailable while the session is locked");
+        let name = entry
+            .context("could not read a COSMIC runtime directory entry")?
+            .file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(b"cosmic-greeter-") && name.ends_with(b".lock") {
+            bail!("COSMIC window capture is unavailable while a COSMIC session is locked");
+        }
     }
     Ok(())
 }

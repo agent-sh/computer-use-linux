@@ -230,20 +230,26 @@ class CaptureOrderTests(unittest.TestCase):
         (self.root/'cosmic-greeter-fixture.lock').touch()
         self.assert_cosmic_capture_refused('session is locked')
 
-    def test_cosmic_unknown_session_refuses_window_capture(self):
+    def test_cosmic_lock_marker_refuses_capture_from_another_login(self):
         self.cosmic_helper()
-        for session_id in (None, '', '../fixture'):
-            with self.subTest(session_id=session_id):
-                if session_id is None:
-                    del self.env['XDG_SESSION_ID']
-                else:
-                    self.env['XDG_SESSION_ID'] = session_id
-                self.assert_cosmic_capture_refused('valid XDG_SESSION_ID')
+        (self.root/'cosmic-greeter-desktop.lock').touch()
+        self.assert_cosmic_capture_refused('session is locked')
+
+    def test_cosmic_capture_without_session_id_checks_runtime_markers(self):
+        self.cosmic_helper()
+        del self.env['XDG_SESSION_ID']
+        (self.root/'unrelated.lock').touch()
+        state = self.app_state(target_focused=False)
+        self.assertIsNone(state['screenshot_error'], state)
+        self.assertEqual(state['screenshot']['source'], 'cosmic-wayland-toplevel')
+        self.cosmic_log.unlink()
+        (self.root/'cosmic-greeter-desktop.lock').touch()
+        self.assert_cosmic_capture_refused('session is locked')
 
     def test_cosmic_invalid_runtime_directory_refuses_window_capture(self):
         self.cosmic_helper()
         self.env['XDG_RUNTIME_DIR'] = str(self.root/'screen.png')
-        self.assert_cosmic_capture_refused('valid XDG_RUNTIME_DIR')
+        self.assert_cosmic_capture_refused('could not read XDG_RUNTIME_DIR')
 
     def assert_cosmic_capture_refused(self, reason):
         state = self.app_state(target_focused=False)
