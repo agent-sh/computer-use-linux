@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Licensing: the COSMIC helper no longer links the `cosmic-protocols` crate, which crates.io publishes as GPL-3.0-only. Releases 0.2.0 through 0.7.67 linked it (0.2.0 through a pre-relicense git revision, later releases through the 0.2.0 crate). Its bindings are now generated from the COSMIC toplevel protocol XML files, taken from pop-os/cosmic-protocols after that project moved to MIT. The protocol files are the same as in 0.2.0, so the helper speaks the same protocol. CI now runs `cargo deny check licenses`, which refuses GPL dependencies.
+- RemoteDesktop portal clicks on COSMIC with monitors at different scales are no longer refused when the capture is the logical desktop. A portal grant that shares only some monitors maps clicks on the shared ones, and still refuses points on the others.
 
 ### Changed
 

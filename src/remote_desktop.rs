@@ -1369,9 +1369,28 @@ fn map_capture_point_to_stream_layout(
         .iter()
         .map(|monitor| (monitor.x, monitor.y, monitor.width, monitor.height))
         .collect::<Vec<_>>();
+    // Mixed per-monitor scales are only ambiguous when the capture is in physical pixels.
+    // When the capture already has the logical desktop's exact size (COSMIC's portal does this),
+    // capture pixels are logical pixels on every monitor and the mapping below is exact.
+    let capture_is_logical = {
+        let (mut lx0, mut ly0, mut lx1, mut ly1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for m in desktop_layout {
+            lx0 = lx0.min(i64::from(m.x));
+            ly0 = ly0.min(i64::from(m.y));
+            lx1 = lx1.max(i64::from(m.x) + i64::from(m.width));
+            ly1 = ly1.max(i64::from(m.y) + i64::from(m.height));
+        }
+        (i64::from(capture_width) - (lx1 - lx0)).abs() <= 1
+            && (i64::from(capture_height) - (ly1 - ly0)).abs() <= 1
+    };
     stream_rects.sort_unstable();
     monitor_rects.sort_unstable();
-    if stream_rects != monitor_rects {
+    // A portal may share only some monitors (COSMIC restores a single-output grant).
+    // With a logical capture the mapping stays exact; the final check below still refuses
+    // any point that is not on a shared stream.
+    if stream_rects != monitor_rects
+        && !(capture_is_logical && stream_rects.iter().all(|rect| monitor_rects.contains(rect)))
+    {
         return None;
     }
 
@@ -1379,7 +1398,7 @@ fn map_capture_point_to_stream_layout(
         && desktop_layout
             .iter()
             .any(|monitor| !monitor.scale.is_finite() || monitor.scale <= 0.0);
-    if desktop_layout.len() > 1 && !unknown_multi_monitor_scale {
+    if desktop_layout.len() > 1 && !unknown_multi_monitor_scale && !capture_is_logical {
         let first_scale = desktop_layout.first()?.scale;
         if desktop_layout
             .iter()
@@ -3087,6 +3106,48 @@ mod tests {
     }
 
     #[test]
+    fn logical_capture_maps_mixed_scale_layout_with_partial_streams() {
+        // COSMIC: 4K at scale 2 plus a rotated 1920x1280 panel at scale 1.5. The portal
+        // capture is the 2773x1280 logical desktop, and a restored grant shares one output.
+        let streams = [PortalStream {
+            node_id: 1,
+            position: Some((0, 0)),
+            size: Some((1920, 1080)),
+            pixel_scale: 1.0,
+        }];
+        let layout = [
+            LogicalMonitor {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 2.0,
+            },
+            LogicalMonitor {
+                x: 1920,
+                y: 0,
+                width: 853,
+                height: 1280,
+                scale: 1.5,
+            },
+        ];
+        assert_eq!(
+            map_capture_point_to_stream_layout(&streams, &layout, 722, 49, 2773, 1280),
+            Some((722, 49))
+        );
+        // A point on the monitor the portal did not share is still refused.
+        assert_eq!(
+            map_capture_point_to_stream_layout(&streams, &layout, 2311, 1127, 2773, 1280),
+            None
+        );
+        // A physical-pixel capture of the same mixed-scale layout stays refused.
+        assert_eq!(
+            map_capture_point_to_stream_layout(&streams, &layout, 722, 49, 5120, 2160),
+            None
+        );
+    }
+
+    #[test]
     fn capture_points_preserve_negative_stream_layout_origins() {
         let streams = [
             PortalStream {
@@ -3246,8 +3307,9 @@ mod tests {
             },
         ];
 
+        // A physical-pixel capture (1920 + 2 * 1920 wide) cannot be mapped per monitor.
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 2000, 500, 3840, 1080),
+            map_capture_point_to_stream_layout(&streams, &layout, 2000, 500, 5760, 2160),
             None
         );
     }
