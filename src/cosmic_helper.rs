@@ -113,15 +113,17 @@ fn ensure_session_unlocked() -> Result<()> {
     // cosmic-greeter creates this marker before requesting a Wayland session
     // lock and removes it on unlock. The toplevel capture protocol can render
     // windows without going through the compositor's lock-screen display.
-    let (Some(runtime), Some(session)) =
-        (env::var_os("XDG_RUNTIME_DIR"), env_var("XDG_SESSION_ID"))
-    else {
-        return Ok(());
-    };
-    if session.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        && Path::new(&runtime)
-            .join(format!("cosmic-greeter-{session}.lock"))
-            .exists()
+    let session = env_var("XDG_SESSION_ID")
+        .filter(|session| session.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .context("COSMIC window capture requires a valid XDG_SESSION_ID")?;
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|runtime| runtime.is_absolute() && runtime.is_dir())
+        .context("COSMIC window capture requires a valid XDG_RUNTIME_DIR")?;
+    if runtime
+        .join(format!("cosmic-greeter-{session}.lock"))
+        .try_exists()
+        .context("could not check the COSMIC session lock marker")?
     {
         bail!("COSMIC window capture is unavailable while the session is locked");
     }

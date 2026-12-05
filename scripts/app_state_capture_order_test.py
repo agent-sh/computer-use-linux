@@ -71,6 +71,7 @@ class CaptureOrderTests(unittest.TestCase):
         self.capture_log = self.root/'capture.log'
         self.env = dict(os.environ, XDG_RUNTIME_DIR=str(self.root),
             XDG_CURRENT_DESKTOP='Hyprland', XDG_SESSION_TYPE='wayland',
+            XDG_SESSION_ID='fixture',
             HYPRLAND_INSTANCE_SIGNATURE='fixture',
             XDG_CACHE_HOME=str(self.root/'cache'), XDG_CONFIG_HOME=str(self.root/'config'),
             CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_INDICATOR='0',
@@ -214,14 +215,31 @@ class CaptureOrderTests(unittest.TestCase):
 
     def test_cosmic_lock_marker_refuses_window_capture(self):
         self.cosmic_helper()
-        self.env['XDG_SESSION_ID'] = 'fixture'
         (self.root/'cosmic-greeter-fixture.lock').touch()
+        self.assert_cosmic_capture_refused('session is locked')
+
+    def test_cosmic_unknown_session_refuses_window_capture(self):
+        self.cosmic_helper()
+        for session_id in (None, '', '../fixture'):
+            with self.subTest(session_id=session_id):
+                if session_id is None:
+                    del self.env['XDG_SESSION_ID']
+                else:
+                    self.env['XDG_SESSION_ID'] = session_id
+                self.assert_cosmic_capture_refused('valid XDG_SESSION_ID')
+
+    def test_cosmic_invalid_runtime_directory_refuses_window_capture(self):
+        self.cosmic_helper()
+        self.env['XDG_RUNTIME_DIR'] = str(self.root/'screen.png')
+        self.assert_cosmic_capture_refused('valid XDG_RUNTIME_DIR')
+
+    def assert_cosmic_capture_refused(self, reason):
         state = self.app_state(target_focused=False)
-        self.assertIn('session is locked', state['screenshot_error'])
+        self.assertIn(reason, state['screenshot_error'] or '')
         self.assertIsNone(state['screenshot'])
         screenshot = self.tool('screenshot', dict(window_id=TARGET, raise_window=False))
         self.assertTrue(screenshot['isError'])
-        self.assertIn('session is locked', screenshot['content'][0]['text'])
+        self.assertIn(reason, screenshot['content'][0]['text'])
         self.assertFalse(any(call.startswith('capture-window')
             for call in self.cosmic_log.read_text().splitlines()))
         self.assertEqual(self.captures(), 0)
