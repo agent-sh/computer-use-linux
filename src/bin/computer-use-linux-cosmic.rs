@@ -21,6 +21,9 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_head_v1, zwlr_output_manager_v1, zwlr_output_mode_v1,
 };
 
+#[path = "cosmic_capture/mod.rs"]
+mod capture;
+
 const BIN: &str = "computer-use-linux-cosmic";
 /// Exit status for a command line that names an unknown command, flag or
 /// argument. Nothing runs before the line is validated.
@@ -182,6 +185,7 @@ struct AppData {
     toplevel_done: bool,
     output_heads: HashMap<u32, OutputHeadState>,
     output_modes: HashMap<u32, OutputModeState>,
+    capture: capture::CaptureState,
 }
 
 fn main() -> Result<()> {
@@ -206,6 +210,7 @@ fn main() -> Result<()> {
         Command::FocusedWindow => print_json(&focused_window()?),
         Command::MonitorLayout => print_json(&monitor_layout()?),
         Command::ActivateWindow { window_id } => print_json(&activate_window(window_id)?),
+        Command::CaptureWindow { window_id } => capture::write_window_png(window_id),
     }
 }
 
@@ -216,6 +221,7 @@ enum Command {
     FocusedWindow,
     MonitorLayout,
     ActivateWindow { window_id: u64 },
+    CaptureWindow { window_id: u64 },
 }
 
 struct Subcommand {
@@ -262,6 +268,13 @@ const SUBCOMMANDS: &[Subcommand] = &[
         arguments: "--window-id ID",
         summary: "Activate a COSMIC window and print whether it took focus, as JSON.",
         details: "ID is a window_id from list-windows. The helper waits up to 0.8 seconds for the window to report focus.",
+        options: &[("--window-id ID", "Window id from list-windows.")],
+    },
+    Subcommand {
+        name: "capture-window",
+        arguments: "--window-id ID",
+        summary: "Write a PNG of one COSMIC window to stdout.",
+        details: "Captures the toplevel surface without changing focus.",
         options: &[("--window-id ID", "Window id from list-windows.")],
     },
 ];
@@ -317,7 +330,7 @@ fn parse_invocation(arguments: &[String]) -> std::result::Result<Invocation, Usa
         message,
         subcommand: Some(subcommand),
     };
-    let takes_window_id = subcommand.name == "activate-window";
+    let takes_window_id = matches!(subcommand.name, "activate-window" | "capture-window");
     let mut window_id = None;
     let mut index = 0;
     while index < options.len() {
@@ -360,18 +373,24 @@ fn parse_invocation(arguments: &[String]) -> std::result::Result<Invocation, Usa
             subcommand.name
         )));
     }
+    let required_window_id = || {
+        window_id.ok_or_else(|| {
+            error(format!(
+                "'{}' needs {}",
+                subcommand.name, subcommand.arguments
+            ))
+        })
+    };
     let command = match subcommand.name {
         "probe" => Command::Probe,
         "list-windows" => Command::ListWindows,
         "focused-window" => Command::FocusedWindow,
         "monitor-layout" => Command::MonitorLayout,
+        "capture-window" => Command::CaptureWindow {
+            window_id: required_window_id()?,
+        },
         _ => Command::ActivateWindow {
-            window_id: window_id.ok_or_else(|| {
-                error(format!(
-                    "'{}' needs {}",
-                    subcommand.name, subcommand.arguments
-                ))
-            })?,
+            window_id: required_window_id()?,
         },
     };
     Ok(Invocation::Run(command))
@@ -515,13 +534,7 @@ struct Snapshot {
 
 impl Snapshot {
     fn collect() -> Result<Self> {
-        let conn = Connection::connect_to_env().context("failed to connect to Wayland display")?;
-        let (globals, event_queue) =
-            registry_queue_init(&conn).context("failed to initialize Wayland registry queue")?;
-        let mut snapshot = Self {
-            event_queue,
-            app_data: AppData::default(),
-        };
+        let (mut snapshot, globals) = Self::connect()?;
         let qh = snapshot.event_queue.handle();
         snapshot.app_data.toplevel_info = globals
             .bind::<zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, _, _>(&qh, 1..=3, ())
@@ -576,6 +589,19 @@ impl Snapshot {
         }
         snapshot.prime()?;
         Ok(snapshot)
+    }
+
+    fn connect() -> Result<(Self, wayland_client::globals::GlobalList)> {
+        let conn = Connection::connect_to_env().context("failed to connect to Wayland display")?;
+        let (globals, event_queue) =
+            registry_queue_init(&conn).context("failed to initialize Wayland registry queue")?;
+        Ok((
+            Self {
+                event_queue,
+                app_data: AppData::default(),
+            },
+            globals,
+        ))
     }
 
     fn prime(&mut self) -> Result<()> {
@@ -1268,6 +1294,14 @@ mod tests {
         assert_eq!(parse(&[]), "help");
         assert_eq!(parse(&["-h"]), "help");
         assert_eq!(parse(&["monitor-layout"]), "run MonitorLayout");
+        assert_eq!(
+            parse(&["capture-window", "--window-id", "7"]),
+            "run CaptureWindow { window_id: 7 }"
+        );
+        assert_eq!(
+            parse(&["capture-window"]),
+            "error: 'capture-window' needs --window-id ID"
+        );
         assert_eq!(parse(&["probe", "--help"]), "help probe");
         assert_eq!(
             parse(&["probe", "--", "--help"]),

@@ -29,7 +29,7 @@ const PORTAL_DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SCREENSHOT_INTERFACE: &str = "org.freedesktop.portal.Screenshot";
 const PORTAL_REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 const PORTAL_REQUEST_PATH_NAMESPACE: &str = "/org/freedesktop/portal/desktop/request";
-const MAX_SCREENSHOT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_SCREENSHOT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SCREENSHOT_SOURCE_PIXELS: u64 = 128 * 1024 * 1024;
 
 pub const DEFAULT_SCREENSHOT_MAX_DIMENSION: u32 = 1920;
