@@ -929,7 +929,7 @@ impl ComputerUseLinux {
     #[tool(
         name = "get_app_state",
         output_schema = rmcp::handler::server::tool::schema_for_output::<GetAppStateOutput>(),
-        description = "Get a size-bounded screenshot and accessibility state for a Linux app. Scope the accessibility tree with app_name_or_bundle_identifier or a window_id/pid/app_id/wm_class/title target; omitting a target returns the whole desktop tree and can flood context. Nodes are compact (empty fields left out, actions by name; verbose=true returns every field). Pass interactive_only=true for only actionable nodes, headings and status regions, with the same element_index values. A title or window_id target narrows an app with several windows under one AT-SPI root (Chromium) to that window, keeping the app's popups and dialogs. A window-targeted screenshot needs that window visible and already focused (outside Hyprland background mode); otherwise screenshot_error is set and the tree still returns, so use the screenshot tool to raise and capture it. A tree too large to return inline is written whole to the private file in accessibility_tree_spill; accessibility_tree_partial=true whenever the result holds only part of the tree. The result's snapshot_id names the tree: element_index and selector actions that pass it are refused once a later tree replaced it. Screenshot results always include coordinate_width, coordinate_height, scale, and format, plus quality for jpeg; callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the screenshot there instead of returning image content; screenshot.file_path then names it. For low-token use pass tree_detail=\"minimal\" and max_tree_bytes (0 returns no nodes yet still caches the whole tree under the snapshot_id), then search the snapshot with get_tree_page query, role or within.",
+        description = "Get a size-bounded screenshot and accessibility state for a Linux app. Scope the accessibility tree with app_name_or_bundle_identifier or a window_id/pid/app_id/wm_class/title target; omitting a target returns the whole desktop tree and can flood context. Nodes are compact (empty fields left out, actions by name; verbose=true returns every field). Pass interactive_only=true for only actionable nodes, headings and status regions, with the same element_index values. A title or window_id target narrows an app with several windows under one AT-SPI root (Chromium) to that window, keeping the app's popups and dialogs. On COSMIC with toplevel capture support, a window target captures that window directly, including when covered, without changing focus. The image uses window-local pixels. Elsewhere, the target must be visible and focused unless Hyprland background mode is enabled. When a target cannot be captured, screenshot_error is set and the tree still returns. A tree too large to return inline is written whole to the private file in accessibility_tree_spill; accessibility_tree_partial=true whenever the result holds only part of the tree. The result's snapshot_id names the tree: element_index and selector actions that pass it are refused once a later tree replaced it. Screenshot results always include coordinate_width, coordinate_height, scale, and format, plus quality for jpeg; callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the screenshot there instead of returning image content; screenshot.file_path then names it. For low-token use pass tree_detail=\"minimal\" and max_tree_bytes (0 returns no nodes yet still caches the whole tree under the snapshot_id), then search the snapshot with get_tree_page query, role or within.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1007,8 +1007,24 @@ impl ComputerUseLinux {
         let (screenshot, screenshot_error) = if include_screenshot && file_refusal.is_none() {
             let result: Result<ScreenshotCapture> = async {
                 let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
+                if screenshot_target_requested && window_context.is_none() {
+                    anyhow::bail!(
+                        "targeted screenshot requires a resolved window; refusing to return the full desktop"
+                    );
+                }
                 if let Some(window) = window_context.as_ref() {
-                    if let Some(capture) = self.hyprland_background_capture(window).await {
+                    let direct_capture = if window.backend == registry::COSMIC_WAYLAND_BACKEND
+                        && !window.focused
+                    {
+                        Some(
+                            crate::cosmic_helper::capture_window(window.window_id)
+                                .await
+                                .map(|capture| (capture, cosmic_hidden_capture_note(window))),
+                        )
+                    } else {
+                        self.hyprland_background_capture(window).await
+                    };
+                    if let Some(capture) = direct_capture {
                         let (raw, note) = capture?;
                         screenshot_captured = Some(true);
                         capture_note = note;
@@ -1035,12 +1051,7 @@ impl ComputerUseLinux {
                     None
                 };
                 crate::screenshot_impl::run_image_task(move || {
-                    prepare_app_state_screenshot(
-                        raw,
-                        crop,
-                        screenshot_target_requested,
-                        screenshot_options,
-                    )
+                    prepare_app_state_screenshot(raw, crop, screenshot_options)
                 })
                 .await
             }
@@ -1343,7 +1354,7 @@ impl ComputerUseLinux {
 
     #[tool(
         name = "screenshot",
-        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; outside Hyprland background mode, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
+        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id). By default the window is raised and the display image is cropped before resizing. On COSMIC, pass raise_window=false for direct capture of the target even when covered. The caption then reports coordinate_space=\"window\" and window_raised=false. A display crop needs known bounds. Pass full_screen=true for the full desktop. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; for display crops use relative=true on click or scroll for window-relative input. COSMIC direct capture pixels are window-local and are not a desktop click map. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1379,15 +1390,26 @@ impl ComputerUseLinux {
             Ok(capture) => capture,
             Err(error) => return Some(Err(error.context("targeted screenshot failed"))),
         };
+        Some(
+            self.direct_window_screenshot(raw, &window, params, note)
+                .await,
+        )
+    }
+
+    async fn direct_window_screenshot(
+        &self,
+        raw: RawScreenshotCapture,
+        window: &WindowInfo,
+        params: &ScreenshotParams,
+        note: Option<String>,
+    ) -> Result<CallToolResult> {
+        let cosmic_window = raw.source == crate::cosmic_helper::WINDOW_CAPTURE_SOURCE;
         let options = params.screenshot_options();
-        let capture = match crate::screenshot_impl::run_image_task(move || {
+        let capture = crate::screenshot_impl::run_image_task(move || {
             prepare_screenshot_payload(raw, options)
         })
         .await
-        {
-            Ok(capture) => capture,
-            Err(error) => return Some(Err(error.context("screenshot resize failed"))),
-        };
+        .context("screenshot resize failed")?;
         let mut caption = serde_json::json!({
             "width": capture.width,
             "height": capture.height,
@@ -1401,17 +1423,18 @@ impl ComputerUseLinux {
             "format": capture.format,
             "quality": capture.quality,
             "source": capture.source,
-            "cropped_to_window": true,
+            "cropped_to_window": !cosmic_window,
             "window_title": window.title,
             "window_raised": false,
         });
+        if cosmic_window {
+            caption["coordinate_space"] = serde_json::json!("window");
+        }
         if let Some(note) = note {
             caption["hidden_workspace_note"] = serde_json::json!(note);
         }
-        Some(
-            self.screenshot_tool_result(capture, caption, params.screenshot_file_path.as_deref())
-                .await,
-        )
+        self.screenshot_tool_result(capture, caption, params.screenshot_file_path.as_deref())
+            .await
     }
 
     /// The screenshot tool's result: the image and its JSON caption, or with
@@ -1451,22 +1474,32 @@ impl ComputerUseLinux {
             );
         }
         let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
-        if let (Some(target), false) = (target.as_ref(), params.full_screen.unwrap_or(false)) {
+        let full_screen = params.full_screen.unwrap_or(false);
+        let raise_window = params.raise_window.unwrap_or(true);
+        if let (Some(target), false) = (target.as_ref(), full_screen) {
             if let Some(result) = self.hyprland_background_screenshot(target, &params).await {
                 return result;
             }
         }
         let target_window = match target.as_ref() {
             Some(target) => Some(
-                self.resolve_screenshot_window(target, params.raise_window.unwrap_or(true))
+                self.resolve_screenshot_window(target, raise_window, full_screen)
                     .await
                     .context("targeted screenshot failed")?,
             ),
             None => None,
         };
-        let crop_window = (!params.full_screen.unwrap_or(false))
-            .then_some(target_window.as_ref())
-            .flatten();
+        let crop_window = (!full_screen).then_some(target_window.as_ref()).flatten();
+        if let Some(window) = crop_window
+            .filter(|window| !raise_window && window.backend == registry::COSMIC_WAYLAND_BACKEND)
+        {
+            let raw = crate::cosmic_helper::capture_window(window.window_id)
+                .await
+                .context("targeted screenshot failed")?;
+            return self
+                .direct_window_screenshot(raw, window, &params, cosmic_hidden_capture_note(window))
+                .await;
+        }
         let window_label = target_window
             .as_ref()
             .and_then(|window| window.title.clone());
@@ -5530,8 +5563,9 @@ struct ScreenshotParams {
     /// match, the first wins.
     #[serde(default)]
     title: Option<String>,
-    /// Raise the targeted window before capture (default true). Ignored without
-    /// a window target.
+    /// Raise the targeted window before capture (default true). On COSMIC,
+    /// false captures the window directly unless full_screen is true.
+    /// Ignored without a window target.
     #[serde(default)]
     raise_window: Option<bool>,
     /// Capture the whole desktop even when a window is targeted (default false).
@@ -5623,6 +5657,9 @@ struct ScreenshotSummary {
     width: u32,
     /// Height of the returned image payload.
     height: u32,
+    /// "window" when the image was captured directly in window-local pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coordinate_space: Option<&'static str>,
     /// Coordinate-space width before payload downscaling.
     coordinate_width: u32,
     /// Coordinate-space height before payload downscaling.
@@ -5654,6 +5691,8 @@ impl From<&ScreenshotCapture> for ScreenshotSummary {
             source: capture.source.clone(),
             width: capture.width,
             height: capture.height,
+            coordinate_space: (capture.source == crate::cosmic_helper::WINDOW_CAPTURE_SOURCE)
+                .then_some("window"),
             coordinate_width: capture.coordinate_width,
             coordinate_height: capture.coordinate_height,
             scale: capture.scale,
@@ -7255,6 +7294,7 @@ impl ComputerUseLinux {
         &self,
         target: &WindowTarget,
         raise_window: bool,
+        full_screen: bool,
     ) -> Result<WindowInfo> {
         let window = if raise_window {
             let focus = focus_window_target(target).await?;
@@ -7271,6 +7311,9 @@ impl ComputerUseLinux {
         } else {
             let windows = list_windows().await?;
             let window = resolve_window_target(&windows, target)?.clone();
+            if !full_screen && window.backend == registry::COSMIC_WAYLAND_BACKEND {
+                return Ok(window);
+            }
             if !window.focused {
                 anyhow::bail!(
                     "raise_window=false requires the requested window to already be focused"
@@ -11269,14 +11312,8 @@ fn prefer_xdotool_keyboard(
 fn prepare_app_state_screenshot(
     mut raw: RawScreenshotCapture,
     crop: Option<(i32, i32, u32, u32)>,
-    target_requested: bool,
     options: ScreenshotPayloadOptions,
 ) -> Result<ScreenshotCapture> {
-    if target_requested && crop.is_none() {
-        anyhow::bail!(
-            "targeted screenshot requires a resolved window; refusing to return the full desktop"
-        );
-    }
     if let Some(rect) = crop {
         let (x, y, width, height) = clip_capture_rect(rect, raw.width, raw.height)?;
         let (bytes, width, height) = crop_png(&raw.bytes, x, y, width, height)
@@ -12838,6 +12875,15 @@ fn ensure_post_action_crop_shows_target(
         );
     }
     Ok(())
+}
+
+fn cosmic_hidden_capture_note(window: &WindowInfo) -> Option<String> {
+    window.hidden.then(|| {
+        format!(
+            "Window_id {} is hidden. Its last rendered frame may be stale.",
+            window.window_id
+        )
+    })
 }
 
 fn ensure_readonly_screenshot_target_is_visible(window: &WindowInfo) -> Result<()> {
@@ -16688,7 +16734,6 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
         let capture = prepare_app_state_screenshot(
             raw,
             Some((50, 20, 200, 100)),
-            true,
             ScreenshotPayloadOptions {
                 max_width: Some(100),
                 max_height: Some(100),
@@ -16706,23 +16751,6 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
     }
 
     #[test]
-    fn unresolved_app_state_target_refuses_full_desktop_screenshot() {
-        let raw = RawScreenshotCapture {
-            mime_type: "image/png".to_string(),
-            bytes: solid_png(400, 200),
-            source: "test".to_string(),
-            width: 400,
-            height: 200,
-        };
-
-        let error =
-            prepare_app_state_screenshot(raw, None, true, ScreenshotPayloadOptions::default())
-                .unwrap_err();
-
-        assert!(error.to_string().contains("requires a resolved window"));
-    }
-
-    #[test]
     fn targeted_app_state_crops_only_visible_part_of_offscreen_window() {
         let raw = RawScreenshotCapture {
             mime_type: "image/png".to_string(),
@@ -16734,7 +16762,6 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
         let capture = prepare_app_state_screenshot(
             raw,
             Some((-50, -40, 100, 100)),
-            true,
             ScreenshotPayloadOptions::default(),
         )
         .unwrap();
@@ -16792,8 +16819,7 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
             height: 32,
         };
         let capture =
-            prepare_app_state_screenshot(raw, None, false, ScreenshotPayloadOptions::default())
-                .unwrap();
+            prepare_app_state_screenshot(raw, None, ScreenshotPayloadOptions::default()).unwrap();
         let payload = data_url_payload(&capture.data_url);
         let output = sample_app_state_output(Some(&capture));
 
@@ -25628,10 +25654,9 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
             "a failed geometry re-query makes the next readiness read probe again"
         );
 
-        // 8. A get_app_state whose window lookup fails reports readiness from a
-        // probe it ran itself, that report carries the call's own screenshot
-        // result, and the next call probes again. The raw capture succeeds
-        // before the unresolved target refuses the crop.
+        // 8. A get_app_state whose window lookup fails reports readiness from
+        // a fresh probe, refuses the capture, and invalidates readiness for
+        // the next call.
         server.diagnostics.report(false).await;
         let probes = diagnostics_probes.load(Ordering::SeqCst);
         let state =
@@ -25641,7 +25666,10 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
             state["readiness"]["recommended_next_step"],
             format!("probe run {}", probes + 1)
         );
-        assert_eq!(state["readiness"]["screenshot_capture_status"], "verified");
+        assert_eq!(
+            state["readiness"]["screenshot_capture_status"],
+            "unverified"
+        );
         let next = super::tests::app_state_value(
             &server,
             serde_json::json!({"include_screenshot": false}),

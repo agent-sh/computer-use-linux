@@ -1,4 +1,5 @@
 use crate::command_runner;
+use crate::screenshot_impl::{png_dimensions, RawScreenshotCapture, MAX_SCREENSHOT_SOURCE_BYTES};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,6 +11,7 @@ use std::{
 use tokio::process::Command;
 
 pub const COSMIC_HELPER_BINARY: &str = "computer-use-linux-cosmic";
+pub(crate) const WINDOW_CAPTURE_SOURCE: &str = "cosmic-wayland-toplevel";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,51 @@ pub async fn monitor_layout() -> Result<Vec<CosmicMonitor>> {
 
 pub async fn activate_window(window_id: u64) -> Result<CosmicHelperActivation> {
     run_json_command_async(["activate-window", "--window-id", &window_id.to_string()]).await
+}
+
+pub(crate) async fn capture_window(window_id: u64) -> Result<RawScreenshotCapture> {
+    ensure_session_unlocked()?;
+    let mut command = Command::new(resolve_helper_binary()?);
+    command.args(["capture-window", "--window-id", &window_id.to_string()]);
+    let output = command_runner::output_with_limit(
+        command,
+        "capture COSMIC window",
+        Duration::from_secs(5),
+        MAX_SCREENSHOT_SOURCE_BYTES as usize,
+    )
+    .await?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        bail!("COSMIC window capture failed: {}", error.trim());
+    }
+    ensure_session_unlocked()?;
+    let (width, height) = png_dimensions(&output.stdout).context("invalid COSMIC window PNG")?;
+    Ok(RawScreenshotCapture {
+        mime_type: "image/png".to_string(),
+        bytes: output.stdout,
+        source: WINDOW_CAPTURE_SOURCE.to_string(),
+        width,
+        height,
+    })
+}
+
+fn ensure_session_unlocked() -> Result<()> {
+    // cosmic-greeter creates this marker before requesting a Wayland session
+    // lock and removes it on unlock. The toplevel capture protocol can render
+    // windows without going through the compositor's lock-screen display.
+    let (Some(runtime), Some(session)) =
+        (env::var_os("XDG_RUNTIME_DIR"), env_var("XDG_SESSION_ID"))
+    else {
+        return Ok(());
+    };
+    if session.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && Path::new(&runtime)
+            .join(format!("cosmic-greeter-{session}.lock"))
+            .exists()
+    {
+        bail!("COSMIC window capture is unavailable while the session is locked");
+    }
+    Ok(())
 }
 
 fn run_json_command<T, I, S>(args: I) -> Result<T>
