@@ -205,6 +205,18 @@ class CaptureOrderTests(unittest.TestCase):
         self.assertFalse(any(call.startswith('capture-window')
             for call in self.cosmic_log.read_text().splitlines()))
 
+    def test_cosmic_focused_screenshot_keeps_display_crop_without_raising(self):
+        self.cosmic_helper(capture_succeeds=False, focused=True)
+        screenshot = self.tool('screenshot', dict(window_id=TARGET, raise_window=False))
+        self.assertFalse(screenshot.get('isError'), screenshot)
+        caption = json.loads(screenshot['content'][1]['text'])
+        self.assertEqual(caption['source'], 'gnome-screenshot')
+        self.assertTrue(caption['cropped_to_window'])
+        self.assertNotIn('coordinate_space', caption)
+        self.assertEqual(self.captures(), 1)
+        calls = self.cosmic_log.read_text().splitlines()
+        self.assertFalse(any(call.startswith(('capture-window', 'activate-window')) for call in calls))
+
     def test_cosmic_hidden_window_frame_has_staleness_note(self):
         self.cosmic_helper(hidden=True)
         state = self.app_state(target_focused=False)
