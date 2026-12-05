@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- RemoteDesktop portal clicks on COSMIC with monitors at different scales are no longer refused when the capture is the logical desktop. A portal grant that shares only some monitors maps clicks on the shared ones, and still refuses points on the others.
+
 ### Changed
 
 - The npm package is now `@avifen/computer-use-linux`. `@agent-sh/computer-use-linux` stays at 0.7.64: 0.7.65, 0.7.66 and 0.7.67 never reached npm, because the npm account that owns the old name cannot publish. Install with `npm install -g @avifen/computer-use-linux` or `pi install npm:@avifen/computer-use-linux`. The `computer-use-linux` command, the crate and the plugins keep their names. To move a Pi install, run `pi remove npm:@agent-sh/computer-use-linux` first.
