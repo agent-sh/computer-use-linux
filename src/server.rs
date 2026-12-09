@@ -7157,6 +7157,11 @@ impl ComputerUseLinux {
             self.clear_portal_pointer_session(session);
         } else if !session.shares_every_monitor() {
             output.message.push_str(PORTAL_PARTIAL_SHARE_NOTE);
+            if std::env::var(crate::remote_desktop::PERSIST_REMOTE_DESKTOP_ENV).as_deref()
+                == Ok("1")
+            {
+                output.message.push_str(PORTAL_PERSISTED_SHARE_NOTE);
+            }
         }
         output
     }
@@ -13663,6 +13668,7 @@ fn checked_portal_scroll_target(
 }
 
 const PORTAL_PARTIAL_SHARE_NOTE: &str = " This portal session shares only some monitors; to act on another monitor, restart the server and share that monitor in the portal dialog.";
+const PORTAL_PERSISTED_SHARE_NOTE: &str = " The grant is persisted, so delete remote-desktop-pointer.token in the computer-use-linux state directory before the restart, or the restart restores the same monitors.";
 
 fn portal_coordinate_error(action: &str, received: Option<serde_json::Value>) -> ActionOutput {
     ActionOutput {

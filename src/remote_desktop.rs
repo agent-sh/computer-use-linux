@@ -1758,7 +1758,7 @@ impl PointerButton {
     }
 }
 
-const PERSIST_REMOTE_DESKTOP_ENV: &str = "COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP";
+pub(crate) const PERSIST_REMOTE_DESKTOP_ENV: &str = "COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP";
 /// `SelectDevices` persist_mode: keep the grant until the user revokes it.
 const PERSIST_MODE_UNTIL_REVOKED: u32 = 2;
 /// `persist_mode` and `restore_token` were added in version 2.
