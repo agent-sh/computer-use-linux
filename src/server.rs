@@ -2313,7 +2313,7 @@ impl ComputerUseLinux {
             let Some((portal_x, portal_y)) =
                 self.portal_click_point(&session, portal_target_point, click_point_source, x, y)
             else {
-                self.clear_portal_pointer_session(&session);
+                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
                     portal_coordinate_error("click", received),
                     portal_off_screen_note.clone(),
@@ -2371,7 +2371,7 @@ impl ComputerUseLinux {
                         x,
                         y,
                     ) else {
-                        self.clear_portal_pointer_session(&session);
+                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
                             portal_coordinate_error("click", received),
                             portal_off_screen_note.clone(),
@@ -3060,7 +3060,7 @@ impl ComputerUseLinux {
                 target_point,
             );
             let Some(portal_target_point) = mapped_target else {
-                self.clear_portal_pointer_session(&session);
+                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
                     portal_coordinate_error("scroll", received),
                     portal_off_screen_note.clone(),
@@ -3111,7 +3111,7 @@ impl ComputerUseLinux {
                         target_point,
                     );
                     let Some(portal_target_point) = mapped_target else {
-                        self.clear_portal_pointer_session(&session);
+                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
                             portal_coordinate_error("scroll", received),
                             portal_off_screen_note.clone(),
@@ -3375,14 +3375,14 @@ impl ComputerUseLinux {
                 .await;
             let Some((start_x, start_y)) = self.logical_portal_point(&session, start.0, start.1)
             else {
-                self.clear_portal_pointer_session(&session);
+                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
                     portal_coordinate_error("drag", received),
                     portal_notes,
                 ));
             };
             let Some((end_x, end_y)) = self.logical_portal_point(&session, end.0, end.1) else {
-                self.clear_portal_pointer_session(&session);
+                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
                     portal_coordinate_error("drag", received),
                     portal_notes,
@@ -3428,7 +3428,7 @@ impl ComputerUseLinux {
                     let Some((start_x, start_y)) =
                         self.logical_portal_point(&session, start.0, start.1)
                     else {
-                        self.clear_portal_pointer_session(&session);
+                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
                             portal_coordinate_error("drag", received),
                             portal_notes,
@@ -3436,7 +3436,7 @@ impl ComputerUseLinux {
                     };
                     let Some((end_x, end_y)) = self.logical_portal_point(&session, end.0, end.1)
                     else {
-                        self.clear_portal_pointer_session(&session);
+                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
                             portal_coordinate_error("drag", received),
                             portal_notes,
@@ -7139,6 +7139,15 @@ impl ComputerUseLinux {
             *cached = None;
         }
         cached.clone()
+    }
+
+    /// A refused coordinate sends nothing, so the session stays and an "Allow
+    /// once" grant is not asked for again (#551). It is closed only when the
+    /// monitors changed since it started, as the next action would close it.
+    async fn keep_portal_session_after_refusal(&self, session: &PortalPointerSession) {
+        if session.ensure_current_layout().await.is_err() {
+            self.clear_portal_pointer_session(session);
+        }
     }
 
     fn clear_portal_pointer_session(&self, failed: &PortalPointerSession) {

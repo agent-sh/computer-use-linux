@@ -1391,7 +1391,7 @@ impl PortalPointerSession {
         Ok(())
     }
 
-    async fn ensure_current_layout(&self) -> Result<()> {
+    pub(crate) async fn ensure_current_layout(&self) -> Result<()> {
         self.ensure_valid()?;
         let expected = self
             .desktop_layout
