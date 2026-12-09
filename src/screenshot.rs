@@ -41,6 +41,9 @@ pub const MIN_SCREENSHOT_JPEG_QUALITY: u8 = 1;
 pub const MAX_SCREENSHOT_JPEG_QUALITY: u8 = 95;
 const MIN_SCREENSHOT_MAX_BYTES: usize = 1024;
 
+/// `source` of a capture the XDG Screenshot portal returned.
+pub(crate) const PORTAL_SOURCE: &str = "xdg-desktop-portal";
+
 #[derive(Debug, Clone)]
 pub struct RawScreenshotCapture {
     pub mime_type: String,
@@ -811,7 +814,7 @@ async fn read_portal_png_as_capture(
         path: path.clone(),
         request,
     };
-    read_png_as_capture(path, "xdg-desktop-portal", cleanup).await
+    read_png_as_capture(path, PORTAL_SOURCE, cleanup).await
 }
 
 /// Upper bound on a `dms screenshot` run. It is tried ahead of the portal on

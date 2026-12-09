@@ -336,6 +336,8 @@ pub struct ComputerUseLinux {
 struct CaptureLayout {
     generation: u64,
     monitors: CaptureMonitors,
+    /// What the cached capture is known to show, for portal point mapping.
+    space: crate::remote_desktop::CaptureSpace,
 }
 
 /// Monitor rectangles (x, y, width, height), tagged with their space.
@@ -1029,6 +1031,7 @@ impl ComputerUseLinux {
                 screenshot_captured = Some(raw.is_ok());
                 let raw = raw?;
                 self.cache_desktop_size(raw.width, raw.height);
+                self.note_capture_space(&raw).await;
                 let crop = if let Some(window) = window_context.as_ref() {
                     Some(self.window_crop_rect_for_capture(window, &raw).await?)
                 } else {
@@ -1478,6 +1481,7 @@ impl ComputerUseLinux {
                 .context("screenshot failed")?
         };
         self.cache_desktop_size(raw_capture.width, raw_capture.height);
+        self.note_capture_space(&raw_capture).await;
 
         // Warn when the target window extends past the visible desktop: the
         // portal only captures on-screen pixels, so the crop silently loses the
@@ -7445,6 +7449,7 @@ impl ComputerUseLinux {
                         .context("post-action screenshot failed")?
                 };
                 self.cache_desktop_size(raw_capture.width, raw_capture.height);
+                self.note_capture_space(&raw_capture).await;
                 let off_screen_note = match crop_window
                     .as_ref()
                     .and_then(|window| window.bounds.as_ref())
@@ -8415,6 +8420,36 @@ impl ComputerUseLinux {
         if let Ok(mut layout) = self.capture_layout.lock() {
             layout.generation = layout.generation.wrapping_add(1);
             layout.monitors = CaptureMonitors::Unread;
+            layout.space = crate::remote_desktop::CaptureSpace::Unverified;
+        }
+    }
+
+    /// Record what a fresh capture shows, right after `cache_desktop_size`.
+    /// Only COSMIC's portal screenshot is known to return every output in one
+    /// logical-pixel image, so any other source stays unverified. The layout is
+    /// read now, so a later click can tell the monitors changed since (#545).
+    async fn note_capture_space(&self, raw: &RawScreenshotCapture) {
+        if raw.source != crate::screenshot::PORTAL_SOURCE || !self.is_cosmic_wayland_session() {
+            return;
+        }
+        let Some(generation) = self
+            .capture_layout
+            .lock()
+            .ok()
+            .map(|layout| layout.generation)
+        else {
+            return;
+        };
+        let Some(monitors) = crate::remote_desktop::compositor_desktop_layout().await else {
+            return;
+        };
+        let space = crate::remote_desktop::CaptureSpace::of_desktop_capture(
+            &monitors, raw.width, raw.height,
+        );
+        if let Ok(mut layout) = self.capture_layout.lock() {
+            if layout.generation == generation {
+                layout.space = space;
+            }
         }
     }
 
@@ -8545,7 +8580,12 @@ impl ComputerUseLinux {
         y: i32,
     ) -> Option<(i32, i32)> {
         let capture_size = self.desktop_size.lock().ok().and_then(|guard| *guard);
-        session.logical_point_from_capture(x, y, capture_size)
+        let capture_space = self
+            .capture_layout
+            .lock()
+            .map(|layout| layout.space.clone())
+            .unwrap_or_default();
+        session.logical_point_from_capture(x, y, capture_size, &capture_space)
     }
 
     /// Capture size for overlay points, which are in screenshot pixels like
@@ -26924,6 +26964,19 @@ mod pixelflux_routing_tests {
             None
         );
         assert_eq!(pixelflux_point_for_element(bounds, (2864, 1536), &[]), None);
+    }
+
+    #[test]
+    fn a_new_capture_forgets_what_the_previous_one_showed() {
+        let server = super::ComputerUseLinux::default();
+        server.cache_desktop_size(2773, 1280);
+        server.capture_layout.lock().unwrap().space =
+            crate::remote_desktop::CaptureSpace::LogicalDesktop(Vec::new());
+        server.cache_desktop_size(2773, 1280);
+        assert_eq!(
+            server.capture_layout.lock().unwrap().space,
+            crate::remote_desktop::CaptureSpace::Unverified
+        );
     }
 
     #[test]

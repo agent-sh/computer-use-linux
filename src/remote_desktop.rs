@@ -207,6 +207,73 @@ pub(crate) struct LogicalMonitor {
     pub(crate) scale: f64,
 }
 
+/// What a cached capture is known to show, beyond its size. The size alone
+/// cannot tell the whole desktop in logical pixels from one scaled monitor in
+/// its own pixels, so the capture has to say (#545).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) enum CaptureSpace {
+    /// Only the size is known. Mixed scales and a partly shared desktop are
+    /// refused, as they are ambiguous without more.
+    #[default]
+    Unverified,
+    /// The whole desktop in logical pixels, with the monitors it was taken on.
+    LogicalDesktop(Vec<LogicalMonitor>),
+}
+
+impl CaptureSpace {
+    /// Classify a capture whose source returns every output in one image,
+    /// taken while the desktop had `layout`. It is the logical desktop only
+    /// when it has the layout's logical size and that size cannot also be one
+    /// monitor in its own pixels.
+    pub(crate) fn of_desktop_capture(layout: &[LogicalMonitor], width: u32, height: u32) -> Self {
+        let known_scales = layout
+            .iter()
+            .all(|monitor| monitor.scale.is_finite() && monitor.scale > 0.0);
+        if !known_scales || !capture_has_logical_size(layout, width, height) {
+            return Self::Unverified;
+        }
+        let one_monitor_fits = layout.len() > 1
+            && layout.iter().any(|monitor| {
+                let physical = |logical: i32| (f64::from(logical) * monitor.scale).round() as i64;
+                (i64::from(width) - physical(monitor.width)).abs() <= 1
+                    && (i64::from(height) - physical(monitor.height)).abs() <= 1
+            });
+        if one_monitor_fits {
+            return Self::Unverified;
+        }
+        Self::LogicalDesktop(layout.to_vec())
+    }
+
+    /// True when this capture is the logical desktop of `layout` as it is now:
+    /// the monitors have not changed since the capture and the size still fits.
+    fn is_logical_desktop_of(&self, layout: &[LogicalMonitor], width: u32, height: u32) -> bool {
+        match self {
+            Self::Unverified => false,
+            Self::LogicalDesktop(at_capture) => {
+                same_monitor_layout(at_capture, layout)
+                    && capture_has_logical_size(layout, width, height)
+            }
+        }
+    }
+}
+
+/// The capture is as large as the layout's logical bounding box, within a
+/// pixel of rounding.
+fn capture_has_logical_size(layout: &[LogicalMonitor], width: u32, height: u32) -> bool {
+    if layout.is_empty() {
+        return false;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for monitor in layout {
+        left = left.min(i64::from(monitor.x));
+        top = top.min(i64::from(monitor.y));
+        right = right.max(i64::from(monitor.x) + i64::from(monitor.width));
+        bottom = bottom.max(i64::from(monitor.y) + i64::from(monitor.height));
+    }
+    (i64::from(width) - (right - left)).abs() <= 1
+        && (i64::from(height) - (bottom - top)).abs() <= 1
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortalKey {
     Keysym(i32),
@@ -1264,6 +1331,7 @@ impl PortalPointerSession {
         x: i32,
         y: i32,
         capture_size: Option<(u32, u32)>,
+        capture_space: &CaptureSpace,
     ) -> Option<(i32, i32)> {
         let (width, height) = capture_size?;
         map_capture_point_to_stream_layout(
@@ -1273,6 +1341,7 @@ impl PortalPointerSession {
             y,
             width,
             height,
+            capture_space,
         )
     }
 
@@ -1339,6 +1408,7 @@ fn map_capture_point_to_stream_layout(
     y: i32,
     capture_width: u32,
     capture_height: u32,
+    capture_space: &CaptureSpace,
 ) -> Option<(i32, i32)> {
     if capture_width == 0
         || capture_height == 0
@@ -1370,19 +1440,11 @@ fn map_capture_point_to_stream_layout(
         .map(|monitor| (monitor.x, monitor.y, monitor.width, monitor.height))
         .collect::<Vec<_>>();
     // Mixed per-monitor scales are only ambiguous when the capture is in physical pixels.
-    // When the capture already has the logical desktop's exact size (COSMIC's portal does this),
+    // When the capture is known to be the whole logical desktop (COSMIC's portal does this),
     // capture pixels are logical pixels on every monitor and the mapping below is exact.
-    let capture_is_logical = {
-        let (mut lx0, mut ly0, mut lx1, mut ly1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-        for m in desktop_layout {
-            lx0 = lx0.min(i64::from(m.x));
-            ly0 = ly0.min(i64::from(m.y));
-            lx1 = lx1.max(i64::from(m.x) + i64::from(m.width));
-            ly1 = ly1.max(i64::from(m.y) + i64::from(m.height));
-        }
-        (i64::from(capture_width) - (lx1 - lx0)).abs() <= 1
-            && (i64::from(capture_height) - (ly1 - ly0)).abs() <= 1
-    };
+    // The size alone does not prove it: one 2x monitor can be as large as a logical desktop.
+    let capture_is_logical =
+        capture_space.is_logical_desktop_of(desktop_layout, capture_width, capture_height);
     stream_rects.sort_unstable();
     monitor_rects.sort_unstable();
     // A portal may share only some monitors (COSMIC restores a single-output grant).
@@ -3040,7 +3102,15 @@ mod tests {
         }];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 1280, 800, 2560, 1600),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                1280,
+                800,
+                2560,
+                1600,
+                &CaptureSpace::Unverified
+            ),
             Some((960, 600))
         );
     }
@@ -3090,7 +3160,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 386, 1092, 2128, 1152),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                386,
+                1092,
+                2128,
+                1152,
+                &CaptureSpace::Unverified
+            ),
             Some((193, 546))
         );
 
@@ -3100,7 +3178,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &kscreen, 386, 1092, 2128, 1152),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &kscreen,
+                386,
+                1092,
+                2128,
+                1152,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }
@@ -3131,20 +3217,75 @@ mod tests {
                 scale: 1.5,
             },
         ];
-        assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 722, 49, 2773, 1280),
-            Some((722, 49))
-        );
+        let map = |x, y, width, height, space: &CaptureSpace| {
+            map_capture_point_to_stream_layout(&streams, &layout, x, y, width, height, space)
+        };
+        let logical = CaptureSpace::of_desktop_capture(&layout, 2773, 1280);
+        assert_eq!(logical, CaptureSpace::LogicalDesktop(layout.to_vec()));
+        assert_eq!(map(722, 49, 2773, 1280, &logical), Some((722, 49)));
         // A point on the monitor the portal did not share is still refused.
-        assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 2311, 1127, 2773, 1280),
-            None
-        );
+        assert_eq!(map(2311, 1127, 2773, 1280, &logical), None);
+        // The size alone is not enough: the capture has to say what it shows.
+        assert_eq!(map(722, 49, 2773, 1280, &CaptureSpace::Unverified), None);
         // A physical-pixel capture of the same mixed-scale layout stays refused.
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 722, 49, 5120, 2160),
+            CaptureSpace::of_desktop_capture(&layout, 5120, 2160),
+            CaptureSpace::Unverified
+        );
+        assert_eq!(map(722, 49, 5120, 2160, &logical), None);
+        assert_eq!(map(722, 49, 5120, 2160, &CaptureSpace::Unverified), None);
+        // So does a capture taken before the monitors changed.
+        let mut before = layout.to_vec();
+        before[1].scale = 1.0;
+        assert_eq!(
+            map(722, 49, 2773, 1280, &CaptureSpace::LogicalDesktop(before)),
             None
         );
+    }
+
+    // #546 review: a 3840x2160 image of one 2x monitor is as large as this
+    // desktop's logical bounds. Read as logical it sent (1000,500) where the
+    // monitor's own point is (500,250).
+    #[test]
+    fn one_monitor_capture_as_large_as_the_logical_desktop_is_refused() {
+        let shared = PortalStream {
+            node_id: 1,
+            position: Some((0, 0)),
+            size: Some((1920, 1080)),
+            pixel_scale: 1.0,
+        };
+        let other = PortalStream {
+            node_id: 2,
+            position: Some((1920, 0)),
+            size: Some((1920, 2160)),
+            pixel_scale: 1.0,
+        };
+        let layout = [
+            LogicalMonitor {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 2.0,
+            },
+            LogicalMonitor {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 2160,
+                scale: 1.0,
+            },
+        ];
+        let space = CaptureSpace::of_desktop_capture(&layout, 3840, 2160);
+        assert_eq!(space, CaptureSpace::Unverified);
+        for streams in [vec![shared.clone()], vec![shared, other]] {
+            assert_eq!(
+                map_capture_point_to_stream_layout(
+                    &streams, &layout, 1000, 500, 3840, 2160, &space
+                ),
+                None
+            );
+        }
     }
 
     #[test]
@@ -3181,11 +3322,27 @@ mod tests {
         ];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 0, 0, 7680, 2160),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                0,
+                0,
+                7680,
+                2160,
+                &CaptureSpace::Unverified
+            ),
             Some((-1920, 0))
         );
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 3840, 1080, 7680, 2160),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                3840,
+                1080,
+                7680,
+                2160,
+                &CaptureSpace::Unverified
+            ),
             Some((0, 540))
         );
     }
@@ -3207,7 +3364,15 @@ mod tests {
         }];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 100, 200, 2560, 1600),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                100,
+                200,
+                2560,
+                1600,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }
@@ -3238,7 +3403,15 @@ mod tests {
         ];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 100, 200, 1920, 1080),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                100,
+                200,
+                1920,
+                1080,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }
@@ -3269,7 +3442,15 @@ mod tests {
         ];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 3000, 500, 3840, 1080),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                3000,
+                500,
+                3840,
+                1080,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }
@@ -3307,9 +3488,30 @@ mod tests {
             },
         ];
 
-        // A physical-pixel capture (1920 + 2 * 1920 wide) cannot be mapped per monitor.
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 2000, 500, 5760, 2160),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                2000,
+                500,
+                3840,
+                1080,
+                &CaptureSpace::Unverified
+            ),
+            None
+        );
+        // Both streams shared and the same aspect ratio as the layout, so only
+        // the mixed-scale guard refuses this one: without it (1000,250) is sent.
+        assert_eq!(
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                2000,
+                500,
+                7680,
+                2160,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }
@@ -3348,11 +3550,27 @@ mod tests {
         ];
 
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 2500, 500, 3840, 1080),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                2500,
+                500,
+                3840,
+                1080,
+                &CaptureSpace::Unverified
+            ),
             Some((2500, 500))
         );
         assert_eq!(
-            map_capture_point_to_stream_layout(&streams, &layout, 5000, 1000, 7680, 2160),
+            map_capture_point_to_stream_layout(
+                &streams,
+                &layout,
+                5000,
+                1000,
+                7680,
+                2160,
+                &CaptureSpace::Unverified
+            ),
             None
         );
     }

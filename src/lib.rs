@@ -67,7 +67,7 @@ pub mod diagnostics {
 pub mod screenshot {
     pub(crate) use crate::screenshot_impl::{
         capture_screenshot, prepare_screenshot_payload, ScreenshotCapture, ScreenshotOutputFormat,
-        ScreenshotPayloadOptions,
+        ScreenshotPayloadOptions, PORTAL_SOURCE,
     };
     pub use crate::screenshot_impl::{capture_screenshot_raw, RawScreenshotCapture};
 }
