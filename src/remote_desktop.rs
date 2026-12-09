@@ -1401,6 +1401,62 @@ fn same_monitor_layout(expected: &[LogicalMonitor], current: &[LogicalMonitor]) 
     })
 }
 
+/// COSMIC with a 4K monitor at scale 2 and a rotated 1920x1280 panel at scale
+/// 1.5, where a restored grant shares only the first: the desktop of #545.
+#[cfg(test)]
+fn mixed_scale_desktop_for_tests() -> ([PortalStream; 1], [LogicalMonitor; 2]) {
+    let streams = [PortalStream {
+        node_id: 1,
+        position: Some((0, 0)),
+        size: Some((1920, 1080)),
+        pixel_scale: 1.0,
+    }];
+    let layout = [
+        LogicalMonitor {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 2.0,
+        },
+        LogicalMonitor {
+            x: 1920,
+            y: 0,
+            width: 853,
+            height: 1280,
+            scale: 1.5,
+        },
+    ];
+    (streams, layout)
+}
+
+/// That desktop's 2773x1280 portal capture, verified as its logical desktop.
+#[cfg(test)]
+pub(crate) fn mixed_scale_logical_capture_for_tests() -> CaptureSpace {
+    let (_, layout) = mixed_scale_desktop_for_tests();
+    CaptureSpace::of_desktop_capture(&layout, 2773, 1280)
+}
+
+/// The capture mapper on that desktop, for tests outside this module.
+#[cfg(test)]
+pub(crate) fn map_mixed_scale_capture_point_for_tests(
+    x: i32,
+    y: i32,
+    (capture_width, capture_height): (u32, u32),
+    capture_space: &CaptureSpace,
+) -> Option<(i32, i32)> {
+    let (streams, layout) = mixed_scale_desktop_for_tests();
+    map_capture_point_to_stream_layout(
+        &streams,
+        &layout,
+        x,
+        y,
+        capture_width,
+        capture_height,
+        capture_space,
+    )
+}
+
 fn map_capture_point_to_stream_layout(
     streams: &[PortalStream],
     desktop_layout: &[LogicalMonitor],

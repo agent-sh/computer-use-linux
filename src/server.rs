@@ -2305,7 +2305,7 @@ impl ComputerUseLinux {
                 .portal_off_screen_note(kwin_click.is_none().then_some((x, y)))
                 .await;
             let Some((portal_x, portal_y)) =
-                portal_target_point.or_else(|| self.logical_portal_point(&session, x, y))
+                self.portal_click_point(&session, portal_target_point, x, y)
             else {
                 self.clear_portal_pointer_session(&session);
                 return Json(with_notes(
@@ -2359,7 +2359,7 @@ impl ComputerUseLinux {
                         .portal_off_screen_note(kwin_click.is_none().then_some((x, y)))
                         .await;
                     let Some((portal_x, portal_y)) =
-                        portal_target_point.or_else(|| self.logical_portal_point(&session, x, y))
+                        self.portal_click_point(&session, portal_target_point, x, y)
                     else {
                         self.clear_portal_pointer_session(&session);
                         return Json(with_notes(
@@ -3037,11 +3037,8 @@ impl ComputerUseLinux {
         let mut portal_start_failure = None;
         if let Some(session) = self.cached_portal_pointer_session() {
             let portal_off_screen_note = self.portal_off_screen_note(target_point).await;
-            let mapped_target = match (portal_target_point, target_point) {
-                (Some(point), _) => Some(Some(point)),
-                (None, Some((x, y))) => self.logical_portal_point(&session, x, y).map(Some),
-                (None, None) => Some(None),
-            };
+            let mapped_target =
+                self.portal_scroll_target(&session, portal_target_point, target_point);
             let Some(portal_target_point) = mapped_target else {
                 self.clear_portal_pointer_session(&session);
                 return Json(with_notes(
@@ -3087,11 +3084,8 @@ impl ComputerUseLinux {
                         }
                     }
                     let portal_off_screen_note = self.portal_off_screen_note(target_point).await;
-                    let mapped_target = match (portal_target_point, target_point) {
-                        (Some(point), _) => Some(Some(point)),
-                        (None, Some((x, y))) => self.logical_portal_point(&session, x, y).map(Some),
-                        (None, None) => Some(None),
-                    };
+                    let mapped_target =
+                        self.portal_scroll_target(&session, portal_target_point, target_point);
                     let Some(portal_target_point) = mapped_target else {
                         self.clear_portal_pointer_session(&session);
                         return Json(with_notes(
@@ -8588,6 +8582,41 @@ impl ComputerUseLinux {
         session.logical_point_from_capture(x, y, capture_size, &capture_space)
     }
 
+    /// A window-relative point reaches the portal already mapped through its
+    /// window's logical rectangle, which reads the capture as the whole
+    /// desktop at one scale. On COSMIC that holds only for a capture the
+    /// mapper accepts, so the capture point has to map too (#547 review).
+    fn checks_window_portal_point(&self) -> bool {
+        self.is_cosmic_wayland_session()
+    }
+
+    fn portal_click_point(
+        &self,
+        session: &PortalPointerSession,
+        direct: Option<(i32, i32)>,
+        x: i32,
+        y: i32,
+    ) -> Option<(i32, i32)> {
+        checked_portal_point(direct, self.checks_window_portal_point(), || {
+            self.logical_portal_point(session, x, y)
+        })
+    }
+
+    /// None refuses the scroll; Some(None) scrolls under the pointer.
+    fn portal_scroll_target(
+        &self,
+        session: &PortalPointerSession,
+        direct: Option<(i32, i32)>,
+        target_point: Option<(i32, i32)>,
+    ) -> Option<Option<(i32, i32)>> {
+        checked_portal_scroll_target(
+            direct,
+            target_point,
+            self.checks_window_portal_point(),
+            |x, y| self.logical_portal_point(session, x, y),
+        )
+    }
+
     /// Capture size for overlay points, which are in screenshot pixels like
     /// the click tools. Only a cached size is used: capturing the screen just
     /// for the overlay could prompt the user.
@@ -13499,6 +13528,38 @@ fn portal_action_error(
             "Remote desktop portal {action} may have started before it failed; input was not replayed through another backend: {error:#}"
         ),
         received,
+    }
+}
+
+/// The portal point for a capture point. `direct` is one a caller mapped
+/// itself; with `check_direct` it is sent only when `mapped`, the capture
+/// mapper's answer for the same point, is not a refusal.
+fn checked_portal_point(
+    direct: Option<(i32, i32)>,
+    check_direct: bool,
+    mapped: impl FnOnce() -> Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    match direct {
+        Some(point) if !check_direct => Some(point),
+        Some(point) => mapped().map(|_| point),
+        None => mapped(),
+    }
+}
+
+/// `checked_portal_point` for a scroll, whose target point is optional. A
+/// direct point with no capture point to check is refused.
+fn checked_portal_scroll_target(
+    direct: Option<(i32, i32)>,
+    target_point: Option<(i32, i32)>,
+    check_direct: bool,
+    map: impl FnOnce(i32, i32) -> Option<(i32, i32)>,
+) -> Option<Option<(i32, i32)>> {
+    match (direct, target_point) {
+        (None, None) => Some(None),
+        (Some(point), None) => (!check_direct).then_some(Some(point)),
+        (direct, Some((x, y))) => {
+            checked_portal_point(direct, check_direct, || map(x, y)).map(Some)
+        }
     }
 }
 
@@ -26964,6 +27025,118 @@ mod pixelflux_routing_tests {
             None
         );
         assert_eq!(pixelflux_point_for_element(bounds, (2864, 1536), &[]), None);
+    }
+
+    // #547 review: a COSMIC window-relative point arrives already mapped
+    // through the window's logical rectangle. On a mixed-scale desktop that is
+    // only right for a capture verified as the logical desktop.
+    fn mixed_scale_capture_point(
+        x: i32,
+        y: i32,
+        space: &crate::remote_desktop::CaptureSpace,
+    ) -> Option<(i32, i32)> {
+        crate::remote_desktop::map_mixed_scale_capture_point_for_tests(x, y, (2773, 1280), space)
+    }
+
+    #[test]
+    fn window_relative_click_needs_a_verified_capture() {
+        let unverified = crate::remote_desktop::CaptureSpace::Unverified;
+        let logical = crate::remote_desktop::mixed_scale_logical_capture_for_tests();
+        let direct = Some((722, 49));
+        assert_eq!(
+            super::checked_portal_point(direct, true, || mixed_scale_capture_point(
+                722,
+                49,
+                &unverified
+            )),
+            None
+        );
+        assert_eq!(
+            super::checked_portal_point(direct, true, || mixed_scale_capture_point(
+                722, 49, &logical
+            )),
+            direct
+        );
+        // A point on the monitor the portal did not share stays refused.
+        assert_eq!(
+            super::checked_portal_point(Some((2311, 1127)), true, || {
+                mixed_scale_capture_point(2311, 1127, &logical)
+            }),
+            None
+        );
+        // Absolute clicks have no direct point and keep the mapper's answer.
+        assert_eq!(
+            super::checked_portal_point(None, true, || mixed_scale_capture_point(
+                722,
+                49,
+                &unverified
+            )),
+            None
+        );
+        assert_eq!(
+            super::checked_portal_point(None, true, || mixed_scale_capture_point(
+                722, 49, &logical
+            )),
+            Some((722, 49))
+        );
+        // Other desktops map their own points (KWin elements) and are not checked.
+        assert_eq!(
+            super::checked_portal_point(direct, false, || -> Option<(i32, i32)> {
+                panic!("an unchecked direct point does not consult the mapper")
+            }),
+            direct
+        );
+    }
+
+    #[test]
+    fn targeted_scroll_needs_a_verified_capture() {
+        let unverified = crate::remote_desktop::CaptureSpace::Unverified;
+        let logical = crate::remote_desktop::mixed_scale_logical_capture_for_tests();
+        let direct = Some((722, 49));
+        let target = Some((722, 49));
+        assert_eq!(
+            super::checked_portal_scroll_target(direct, target, true, |x, y| {
+                mixed_scale_capture_point(x, y, &unverified)
+            }),
+            None
+        );
+        assert_eq!(
+            super::checked_portal_scroll_target(direct, target, true, |x, y| {
+                mixed_scale_capture_point(x, y, &logical)
+            }),
+            Some(direct)
+        );
+        // A direct point with nothing to check it against is refused.
+        assert_eq!(
+            super::checked_portal_scroll_target(direct, None, true, |x, y| {
+                mixed_scale_capture_point(x, y, &logical)
+            }),
+            None
+        );
+        // No target at all scrolls under the pointer, as before.
+        assert_eq!(
+            super::checked_portal_scroll_target(None, None, true, |x, y| {
+                mixed_scale_capture_point(x, y, &unverified)
+            }),
+            Some(None)
+        );
+        assert_eq!(
+            super::checked_portal_scroll_target(None, target, true, |x, y| {
+                mixed_scale_capture_point(x, y, &unverified)
+            }),
+            None
+        );
+        assert_eq!(
+            super::checked_portal_scroll_target(
+                direct,
+                target,
+                false,
+                |_, _| -> Option<(i32, i32)> {
+                    panic!("an unchecked direct point does not consult the mapper")
+                }
+            ),
+            Some(direct)
+        );
     }
 
     #[test]
