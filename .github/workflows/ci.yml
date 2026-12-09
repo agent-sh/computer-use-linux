@@ -94,6 +94,9 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
       - run: cargo install cargo-audit --locked
       - run: cargo audit --deny warnings
+      - run: cargo install cargo-deny --locked
+      # deny.toml allows only licenses an MIT binary can ship; GPL is refused.
+      - run: cargo deny check licenses
 
   mcp-safety:
     name: MCP safety contract

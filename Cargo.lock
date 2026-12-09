@@ -452,7 +452,6 @@ dependencies = [
  "atspi-connection",
  "axum",
  "base64 0.22.1",
- "cosmic-protocols",
  "evdev",
  "futures-util",
  "getrandom",
@@ -476,6 +475,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "x11rb",
  "xkeysym",
  "zbus",
@@ -502,20 +502,6 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
-
-[[package]]
-name = "cosmic-protocols"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa7c156d3b5815830a795eb35d6bac833a72cede4861e9eda935d4ffa37415ff"
-dependencies = [
- "bitflags",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "wayland-scanner",
-]
 
 [[package]]
 name = "cpufeatures"
