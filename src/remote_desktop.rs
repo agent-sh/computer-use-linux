@@ -1391,6 +1391,13 @@ impl PortalPointerSession {
         Ok(())
     }
 
+    /// False when the grant leaves out a monitor of the session's layout.
+    pub(crate) fn shares_every_monitor(&self) -> bool {
+        self.desktop_layout
+            .as_deref()
+            .is_none_or(|layout| streams_share_every_monitor(&self.streams, layout))
+    }
+
     pub(crate) async fn ensure_current_layout(&self) -> Result<()> {
         self.ensure_valid()?;
         let expected = self
@@ -1544,6 +1551,15 @@ pub(crate) fn map_mixed_scale_capture_point_for_tests(
         capture_height,
         capture_space,
     )
+}
+
+fn streams_share_every_monitor(streams: &[PortalStream], layout: &[LogicalMonitor]) -> bool {
+    layout.iter().all(|monitor| {
+        streams.iter().any(|stream| {
+            stream.position == Some((monitor.x, monitor.y))
+                && stream.size == Some((monitor.width, monitor.height))
+        })
+    })
 }
 
 fn map_capture_point_to_stream_layout(
@@ -2901,6 +2917,35 @@ mod eis_tests;
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn streams_share_every_monitor_needs_each_monitor() {
+        let stream = |x, y, width, height| PortalStream {
+            node_id: 1,
+            position: Some((x, y)),
+            size: Some((width, height)),
+            pixel_scale: 1.0,
+        };
+        let monitor = |x, y, width, height, scale| LogicalMonitor {
+            x,
+            y,
+            width,
+            height,
+            scale,
+        };
+        let layout = [
+            monitor(0, 0, 1920, 1080, 2.0),
+            monitor(1920, 0, 853, 1280, 1.5),
+        ];
+        assert!(streams_share_every_monitor(
+            &[stream(1920, 0, 853, 1280), stream(0, 0, 1920, 1080)],
+            &layout
+        ));
+        assert!(!streams_share_every_monitor(
+            &[stream(0, 0, 1920, 1080)],
+            &layout
+        ));
+    }
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use xkeysym::key;

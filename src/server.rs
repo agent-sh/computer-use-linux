@@ -2313,9 +2313,9 @@ impl ComputerUseLinux {
             let Some((portal_x, portal_y)) =
                 self.portal_click_point(&session, portal_target_point, click_point_source, x, y)
             else {
-                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
-                    portal_coordinate_error("click", received),
+                    self.portal_coordinate_refusal(&session, "click", received)
+                        .await,
                     portal_off_screen_note.clone(),
                 ));
             };
@@ -2371,9 +2371,9 @@ impl ComputerUseLinux {
                         x,
                         y,
                     ) else {
-                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
-                            portal_coordinate_error("click", received),
+                            self.portal_coordinate_refusal(&session, "click", received)
+                                .await,
                             portal_off_screen_note.clone(),
                         ));
                     };
@@ -3060,9 +3060,9 @@ impl ComputerUseLinux {
                 target_point,
             );
             let Some(portal_target_point) = mapped_target else {
-                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
-                    portal_coordinate_error("scroll", received),
+                    self.portal_coordinate_refusal(&session, "scroll", received)
+                        .await,
                     portal_off_screen_note.clone(),
                 ));
             };
@@ -3111,9 +3111,9 @@ impl ComputerUseLinux {
                         target_point,
                     );
                     let Some(portal_target_point) = mapped_target else {
-                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
-                            portal_coordinate_error("scroll", received),
+                            self.portal_coordinate_refusal(&session, "scroll", received)
+                                .await,
                             portal_off_screen_note.clone(),
                         ));
                     };
@@ -3375,16 +3375,16 @@ impl ComputerUseLinux {
                 .await;
             let Some((start_x, start_y)) = self.logical_portal_point(&session, start.0, start.1)
             else {
-                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
-                    portal_coordinate_error("drag", received),
+                    self.portal_coordinate_refusal(&session, "drag", received)
+                        .await,
                     portal_notes,
                 ));
             };
             let Some((end_x, end_y)) = self.logical_portal_point(&session, end.0, end.1) else {
-                self.keep_portal_session_after_refusal(&session).await;
                 return Json(with_notes(
-                    portal_coordinate_error("drag", received),
+                    self.portal_coordinate_refusal(&session, "drag", received)
+                        .await,
                     portal_notes,
                 ));
             };
@@ -3428,17 +3428,17 @@ impl ComputerUseLinux {
                     let Some((start_x, start_y)) =
                         self.logical_portal_point(&session, start.0, start.1)
                     else {
-                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
-                            portal_coordinate_error("drag", received),
+                            self.portal_coordinate_refusal(&session, "drag", received)
+                                .await,
                             portal_notes,
                         ));
                     };
                     let Some((end_x, end_y)) = self.logical_portal_point(&session, end.0, end.1)
                     else {
-                        self.keep_portal_session_after_refusal(&session).await;
                         return Json(with_notes(
-                            portal_coordinate_error("drag", received),
+                            self.portal_coordinate_refusal(&session, "drag", received)
+                                .await,
                             portal_notes,
                         ));
                     };
@@ -7143,11 +7143,22 @@ impl ComputerUseLinux {
 
     /// A refused coordinate sends nothing, so the session stays and an "Allow
     /// once" grant is not asked for again (#551). It is closed only when the
-    /// monitors changed since it started, as the next action would close it.
-    async fn keep_portal_session_after_refusal(&self, session: &PortalPointerSession) {
+    /// monitors changed since it started or cannot be read, as the next
+    /// action would close it. A kept session that leaves out a monitor says
+    /// so, since only a new session can share it.
+    async fn portal_coordinate_refusal(
+        &self,
+        session: &PortalPointerSession,
+        action: &str,
+        received: Option<serde_json::Value>,
+    ) -> ActionOutput {
+        let mut output = portal_coordinate_error(action, received);
         if session.ensure_current_layout().await.is_err() {
             self.clear_portal_pointer_session(session);
+        } else if !session.shares_every_monitor() {
+            output.message.push_str(PORTAL_PARTIAL_SHARE_NOTE);
         }
+        output
     }
 
     fn clear_portal_pointer_session(&self, failed: &PortalPointerSession) {
@@ -13650,6 +13661,8 @@ fn checked_portal_scroll_target(
         }
     }
 }
+
+const PORTAL_PARTIAL_SHARE_NOTE: &str = " This portal session shares only some monitors; to act on another monitor, restart the server and share that monitor in the portal dialog.";
 
 fn portal_coordinate_error(action: &str, received: Option<serde_json::Value>) -> ActionOutput {
     ActionOutput {
