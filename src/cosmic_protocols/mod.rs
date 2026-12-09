@@ -2,7 +2,8 @@
 //!
 //! The XML files next to this module come from pop-os/cosmic-protocols at
 //! 7410f60f, after the project moved to the MIT license (a2da4818). Each file
-//! keeps its own copyright and permission notice. The published
+//! keeps its own copyright and permission notice. `client_protocol!` is the
+//! client half of that project's `wayland_protocol!` macro, also MIT there. The published
 //! `cosmic-protocols` 0.2.0 crate predates that change and is GPL-3.0-only,
 //! so it is not a dependency.
 
