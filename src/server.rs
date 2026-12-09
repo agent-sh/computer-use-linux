@@ -2179,6 +2179,12 @@ impl ComputerUseLinux {
             }
             ClickTarget::PrimaryAction { .. } => unreachable!(),
         };
+        // An element centre that KWin did not map is in AT-SPI space, not capture pixels.
+        let click_point_source = if element_click && kwin_click.is_none() {
+            PortalPointSource::Element
+        } else {
+            PortalPointSource::Capture
+        };
         self.indicator
             .pointer("click", (x, y), self.indicator_space())
             .await;
@@ -2305,7 +2311,7 @@ impl ComputerUseLinux {
                 .portal_off_screen_note(kwin_click.is_none().then_some((x, y)))
                 .await;
             let Some((portal_x, portal_y)) =
-                self.portal_click_point(&session, portal_target_point, x, y)
+                self.portal_click_point(&session, portal_target_point, click_point_source, x, y)
             else {
                 self.clear_portal_pointer_session(&session);
                 return Json(with_notes(
@@ -2358,9 +2364,13 @@ impl ComputerUseLinux {
                     let portal_off_screen_note = self
                         .portal_off_screen_note(kwin_click.is_none().then_some((x, y)))
                         .await;
-                    let Some((portal_x, portal_y)) =
-                        self.portal_click_point(&session, portal_target_point, x, y)
-                    else {
+                    let Some((portal_x, portal_y)) = self.portal_click_point(
+                        &session,
+                        portal_target_point,
+                        click_point_source,
+                        x,
+                        y,
+                    ) else {
                         self.clear_portal_pointer_session(&session);
                         return Json(with_notes(
                             portal_coordinate_error("click", received),
@@ -2920,6 +2930,12 @@ impl ComputerUseLinux {
             None => self.indicator.action("scroll").await,
         }
         let (dx, dy) = wheel_deltas(direction, units);
+        let scroll_point_source =
+            if params.x.zip(params.y).is_none() && params.element_index.is_some() {
+                PortalPointSource::Element
+            } else {
+                PortalPointSource::Capture
+            };
         // Element centres are AT-SPI logical points; pixelflux wants capture pixels.
         let pixelflux_point = match (params.x.zip(params.y), params.element_index) {
             (None, Some(index)) if crate::pixelflux::PixelfluxConfig::from_env().is_some() => {
@@ -3037,8 +3053,12 @@ impl ComputerUseLinux {
         let mut portal_start_failure = None;
         if let Some(session) = self.cached_portal_pointer_session() {
             let portal_off_screen_note = self.portal_off_screen_note(target_point).await;
-            let mapped_target =
-                self.portal_scroll_target(&session, portal_target_point, target_point);
+            let mapped_target = self.portal_scroll_target(
+                &session,
+                portal_target_point,
+                scroll_point_source,
+                target_point,
+            );
             let Some(portal_target_point) = mapped_target else {
                 self.clear_portal_pointer_session(&session);
                 return Json(with_notes(
@@ -3084,8 +3104,12 @@ impl ComputerUseLinux {
                         }
                     }
                     let portal_off_screen_note = self.portal_off_screen_note(target_point).await;
-                    let mapped_target =
-                        self.portal_scroll_target(&session, portal_target_point, target_point);
+                    let mapped_target = self.portal_scroll_target(
+                        &session,
+                        portal_target_point,
+                        scroll_point_source,
+                        target_point,
+                    );
                     let Some(portal_target_point) = mapped_target else {
                         self.clear_portal_pointer_session(&session);
                         return Json(with_notes(
@@ -8437,9 +8461,36 @@ impl ComputerUseLinux {
         let Some(monitors) = crate::remote_desktop::compositor_desktop_layout().await else {
             return;
         };
-        let space = crate::remote_desktop::CaptureSpace::of_desktop_capture(
-            &monitors, raw.width, raw.height,
-        );
+        let (width, height) = (raw.width, raw.height);
+        let space = if crate::remote_desktop::CaptureSpace::needs_pixel_evidence(
+            &monitors, width, height,
+        ) {
+            // The size is also one monitor's own pixel size: let the image
+            // say whether it shows the gaps of the whole logical desktop.
+            let bytes = raw.bytes.clone();
+            tokio::task::spawn_blocking(move || {
+                let image = image::load_from_memory(&bytes).ok();
+                crate::remote_desktop::CaptureSpace::of_desktop_capture_with_alpha(
+                    &monitors,
+                    width,
+                    height,
+                    |x, y| {
+                        let image = image.as_ref()?;
+                        (image.width() == width && image.height() == height)
+                            .then(|| image::GenericImageView::get_pixel(image, x, y).0[3])
+                    },
+                )
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            crate::remote_desktop::CaptureSpace::of_desktop_capture_with_alpha(
+                &monitors,
+                width,
+                height,
+                |_, _| None,
+            )
+        };
         if let Ok(mut layout) = self.capture_layout.lock() {
             if layout.generation == generation {
                 layout.space = space;
@@ -8573,12 +8624,29 @@ impl ComputerUseLinux {
         x: i32,
         y: i32,
     ) -> Option<(i32, i32)> {
+        self.mapped_portal_point(session, PortalPointSource::Capture, x, y)
+    }
+
+    /// Map a point to the portal. Only a point in capture pixels may use what
+    /// the cached capture is known to show: an element centre comes from
+    /// AT-SPI extents, which on COSMIC are relative to the element's own
+    /// window, so it is mapped as on main and a mixed-scale desktop refuses it.
+    fn mapped_portal_point(
+        &self,
+        session: &PortalPointerSession,
+        source: PortalPointSource,
+        x: i32,
+        y: i32,
+    ) -> Option<(i32, i32)> {
         let capture_size = self.desktop_size.lock().ok().and_then(|guard| *guard);
-        let capture_space = self
-            .capture_layout
-            .lock()
-            .map(|layout| layout.space.clone())
-            .unwrap_or_default();
+        let capture_space = match source {
+            PortalPointSource::Capture => self
+                .capture_layout
+                .lock()
+                .map(|layout| layout.space.clone())
+                .unwrap_or_default(),
+            PortalPointSource::Element => crate::remote_desktop::CaptureSpace::Unverified,
+        };
         session.logical_point_from_capture(x, y, capture_size, &capture_space)
     }
 
@@ -8594,11 +8662,12 @@ impl ComputerUseLinux {
         &self,
         session: &PortalPointerSession,
         direct: Option<(i32, i32)>,
+        source: PortalPointSource,
         x: i32,
         y: i32,
     ) -> Option<(i32, i32)> {
         checked_portal_point(direct, self.checks_window_portal_point(), || {
-            self.logical_portal_point(session, x, y)
+            self.mapped_portal_point(session, source, x, y)
         })
     }
 
@@ -8607,13 +8676,14 @@ impl ComputerUseLinux {
         &self,
         session: &PortalPointerSession,
         direct: Option<(i32, i32)>,
+        source: PortalPointSource,
         target_point: Option<(i32, i32)>,
     ) -> Option<Option<(i32, i32)>> {
         checked_portal_scroll_target(
             direct,
             target_point,
             self.checks_window_portal_point(),
-            |x, y| self.logical_portal_point(session, x, y),
+            |x, y| self.mapped_portal_point(session, source, x, y),
         )
     }
 
@@ -13529,6 +13599,15 @@ fn portal_action_error(
         ),
         received,
     }
+}
+
+/// Where a point handed to the portal mapper came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortalPointSource {
+    /// Screenshot pixels: the cached capture's verified space applies.
+    Capture,
+    /// An AT-SPI element centre, mapped as if the capture were unverified.
+    Element,
 }
 
 /// The portal point for a capture point. `direct` is one a caller mapped

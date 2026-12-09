@@ -225,23 +225,48 @@ impl CaptureSpace {
     /// taken while the desktop had `layout`. It is the logical desktop only
     /// when it has the layout's logical size and that size cannot also be one
     /// monitor in its own pixels.
+    #[cfg(test)]
     pub(crate) fn of_desktop_capture(layout: &[LogicalMonitor], width: u32, height: u32) -> Self {
+        Self::of_desktop_capture_with_alpha(layout, width, height, |_, _| None)
+    }
+
+    /// `of_desktop_capture` that can settle a size shared with one monitor
+    /// from the image itself. `alpha` reads the alpha of a capture pixel.
+    ///
+    /// When the logical size is also one monitor's own pixel size, the size
+    /// cannot tell the two apart. The pixels can when the monitors leave part
+    /// of their bounding box uncovered: a whole-desktop capture leaves that
+    /// part fully transparent, while one monitor's image is opaque everywhere.
+    /// Without such a gap, or with any opaque pixel in it, it stays
+    /// unverified.
+    pub(crate) fn of_desktop_capture_with_alpha(
+        layout: &[LogicalMonitor],
+        width: u32,
+        height: u32,
+        alpha: impl Fn(u32, u32) -> Option<u8>,
+    ) -> Self {
         let known_scales = layout
             .iter()
             .all(|monitor| monitor.scale.is_finite() && monitor.scale > 0.0);
         if !known_scales || !capture_has_logical_size(layout, width, height) {
             return Self::Unverified;
         }
-        let one_monitor_fits = layout.len() > 1
-            && layout.iter().any(|monitor| {
-                let physical = |logical: i32| (f64::from(logical) * monitor.scale).round() as i64;
-                (i64::from(width) - physical(monitor.width)).abs() <= 1
-                    && (i64::from(height) - physical(monitor.height)).abs() <= 1
-            });
-        if one_monitor_fits {
-            return Self::Unverified;
+        if capture_size_fits_one_monitor(layout, width, height) {
+            let gaps = uncovered_capture_points(layout, width, height);
+            let transparent_gaps =
+                !gaps.is_empty() && gaps.iter().all(|&(x, y)| alpha(x, y) == Some(0));
+            if !transparent_gaps {
+                return Self::Unverified;
+            }
         }
         Self::LogicalDesktop(layout.to_vec())
+    }
+
+    /// True when the size alone cannot tell this capture from one monitor in
+    /// its own pixels, so `of_desktop_capture_with_alpha` reads the image.
+    pub(crate) fn needs_pixel_evidence(layout: &[LogicalMonitor], width: u32, height: u32) -> bool {
+        capture_has_logical_size(layout, width, height)
+            && capture_size_fits_one_monitor(layout, width, height)
     }
 
     /// True when this capture is the logical desktop of `layout` as it is now:
@@ -255,6 +280,70 @@ impl CaptureSpace {
             }
         }
     }
+}
+
+/// One of several monitors is, in its own pixels, as large as the capture.
+fn capture_size_fits_one_monitor(layout: &[LogicalMonitor], width: u32, height: u32) -> bool {
+    layout.len() > 1
+        && layout.iter().any(|monitor| {
+            let physical = |logical: i32| (f64::from(logical) * monitor.scale).round() as i64;
+            (i64::from(width) - physical(monitor.width)).abs() <= 1
+                && (i64::from(height) - physical(monitor.height)).abs() <= 1
+        })
+}
+
+/// Capture pixels, one per uncovered cell, where a capture of the whole
+/// logical desktop shows no monitor: the centres of the parts of the layout's
+/// bounding box that no monitor covers. Empty when the monitors fill it.
+fn uncovered_capture_points(layout: &[LogicalMonitor], width: u32, height: u32) -> Vec<(u32, u32)> {
+    let Some(left) = layout.iter().map(|monitor| i64::from(monitor.x)).min() else {
+        return Vec::new();
+    };
+    let Some(top) = layout.iter().map(|monitor| i64::from(monitor.y)).min() else {
+        return Vec::new();
+    };
+    let edges = |starts: &mut dyn Iterator<Item = (i64, i64)>| {
+        let mut edges = Vec::new();
+        for (start, size) in starts {
+            edges.push(start);
+            edges.push(start + size);
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    };
+    let xs = edges(
+        &mut layout
+            .iter()
+            .map(|monitor| (i64::from(monitor.x), i64::from(monitor.width))),
+    );
+    let ys = edges(
+        &mut layout
+            .iter()
+            .map(|monitor| (i64::from(monitor.y), i64::from(monitor.height))),
+    );
+    let covered = |x: i64, y: i64| {
+        layout.iter().any(|monitor| {
+            x >= i64::from(monitor.x)
+                && x < i64::from(monitor.x) + i64::from(monitor.width)
+                && y >= i64::from(monitor.y)
+                && y < i64::from(monitor.y) + i64::from(monitor.height)
+        })
+    };
+    let mut points = Vec::new();
+    for x_cell in xs.windows(2) {
+        for y_cell in ys.windows(2) {
+            let (x, y) = ((x_cell[0] + x_cell[1]) / 2, (y_cell[0] + y_cell[1]) / 2);
+            if x_cell[1] - x_cell[0] < 2 || y_cell[1] - y_cell[0] < 2 || covered(x, y) {
+                continue;
+            }
+            let to_capture = |value: i64, origin: i64, size: u32| {
+                (value - origin).clamp(0, i64::from(size.max(1)) - 1) as u32
+            };
+            points.push((to_capture(x, left, width), to_capture(y, top, height)));
+        }
+    }
+    points
 }
 
 /// The capture is as large as the layout's logical bounding box, within a
@@ -3342,6 +3431,100 @@ mod tests {
                 None
             );
         }
+    }
+
+    // A 2560x1440 monitor at scale 2 beside a 1280x1440 one at scale 1: the
+    // logical desktop is 2560x1440, the first monitor's own pixel size too.
+    fn logical_size_equals_one_monitor_layout() -> [LogicalMonitor; 2] {
+        [
+            LogicalMonitor {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+                scale: 2.0,
+            },
+            LogicalMonitor {
+                x: 1280,
+                y: 0,
+                width: 1280,
+                height: 1440,
+                scale: 1.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn transparent_gap_shows_a_capture_is_the_logical_desktop() {
+        let layout = logical_size_equals_one_monitor_layout();
+        assert!(CaptureSpace::needs_pixel_evidence(&layout, 2560, 1440));
+        // The whole logical desktop leaves the part below the first monitor
+        // transparent.
+        let desktop = |x: u32, y: u32| Some(if x < 1280 && y >= 720 { 0 } else { 255 });
+        assert_eq!(
+            CaptureSpace::of_desktop_capture_with_alpha(&layout, 2560, 1440, desktop),
+            CaptureSpace::LogicalDesktop(layout.to_vec())
+        );
+        // One monitor's own image is opaque everywhere.
+        assert_eq!(
+            CaptureSpace::of_desktop_capture_with_alpha(&layout, 2560, 1440, |_, _| Some(255)),
+            CaptureSpace::Unverified
+        );
+        // An image that cannot be read stays unverified.
+        assert_eq!(
+            CaptureSpace::of_desktop_capture_with_alpha(&layout, 2560, 1440, |_, _| None),
+            CaptureSpace::Unverified
+        );
+        assert_eq!(
+            uncovered_capture_points(&layout, 2560, 1440),
+            vec![(640, 1080)]
+        );
+    }
+
+    #[test]
+    fn layout_without_a_gap_stays_unverified_at_one_monitor_size() {
+        // 2560x1440 tiled by a 2x monitor, a 1280x720 one beside it and a
+        // 2560x720 one below: no gap, so nothing in the image can tell.
+        let layout = [
+            LogicalMonitor {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+                scale: 2.0,
+            },
+            LogicalMonitor {
+                x: 1280,
+                y: 0,
+                width: 1280,
+                height: 720,
+                scale: 1.0,
+            },
+            LogicalMonitor {
+                x: 0,
+                y: 720,
+                width: 2560,
+                height: 720,
+                scale: 1.0,
+            },
+        ];
+        assert!(uncovered_capture_points(&layout, 2560, 1440).is_empty());
+        assert_eq!(
+            CaptureSpace::of_desktop_capture_with_alpha(&layout, 2560, 1440, |_, _| Some(0)),
+            CaptureSpace::Unverified
+        );
+    }
+
+    #[test]
+    fn unambiguous_logical_capture_needs_no_pixels() {
+        let (_, layout) = mixed_scale_desktop_for_tests();
+        assert!(!CaptureSpace::needs_pixel_evidence(&layout, 2773, 1280));
+        assert_eq!(
+            CaptureSpace::of_desktop_capture_with_alpha(&layout, 2773, 1280, |_, _| {
+                panic!("an unambiguous size does not read the image")
+            }),
+            CaptureSpace::LogicalDesktop(layout.to_vec())
+        );
     }
 
     #[test]
