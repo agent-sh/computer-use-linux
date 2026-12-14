@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.68";
-export const GENERATED_TOOL_CATALOG_HASH = "a7527e977257abd2554817040a3196b0a39f2d6b0349d31cce28352a2e5953c0";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "082b2cc96551dbcfa5158f220235b1069b6d44f09d43817f169e4d740dd3953e";
+export const GENERATED_TOOL_CATALOG_HASH = "9fa0276de2d65ff97c26cb6e9ed8fd85711f47eb6af33ea4d02d799062c5e188";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "cf2ab475aaa8563a515ca1423626602e4a2f12d25d6698d6eed4fec4e44dac4c";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -2349,7 +2349,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; outside Hyprland background mode, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
+    "description": "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; on niri, a target without usable bounds is captured through niri's screenshot-window action instead (which also copies the capture to the clipboard); outside Hyprland background mode and niri, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
     "inputSchema": {
       "$defs": {
         "ScreenshotOutputFormat": {

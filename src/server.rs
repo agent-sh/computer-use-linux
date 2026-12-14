@@ -1023,6 +1023,17 @@ impl ComputerUseLinux {
                     // not grab the desktop (and raise a portal prompt) only to
                     // discard it.
                     ensure_readonly_screenshot_target_is_visible(window)?;
+                    if niri_window_capture_applies(window) {
+                        let raw = {
+                            let _hold = self.indicator.hold_for_capture().await?;
+                            capture_niri_window(window).await?
+                        };
+                        screenshot_captured = Some(true);
+                        return crate::screenshot_impl::run_image_task(move || {
+                            prepare_screenshot_payload(raw, screenshot_options)
+                        })
+                        .await;
+                    }
                 }
                 let raw = {
                     let _hold = self.indicator.hold_for_capture().await?;
@@ -1346,7 +1357,7 @@ impl ComputerUseLinux {
 
     #[tool(
         name = "screenshot",
-        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; outside Hyprland background mode, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
+        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; on niri, a target without usable bounds is captured through niri's screenshot-window action instead (which also copies the capture to the clipboard); outside Hyprland background mode and niri, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1470,25 +1481,39 @@ impl ComputerUseLinux {
         let crop_window = (!params.full_screen.unwrap_or(false))
             .then_some(target_window.as_ref())
             .flatten();
+        let niri_direct_window = crop_window.filter(|window| niri_window_capture_applies(window));
+        let niri_direct_capture = niri_direct_window.is_some();
         let window_label = target_window
             .as_ref()
             .and_then(|window| window.title.clone());
 
-        let raw_capture = {
+        let raw_capture = if let Some(window) = niri_direct_window {
             let _hold = self.indicator.hold_for_capture().await?;
-            capture_screenshot_raw()
+            capture_niri_window(window)
                 .await
-                .context("screenshot failed")?
+                .context("targeted screenshot failed")?
+        } else {
+            let raw_capture = {
+                let _hold = self.indicator.hold_for_capture().await?;
+                capture_screenshot_raw()
+                    .await
+                    .context("screenshot failed")?
+            };
+            self.cache_desktop_size(raw_capture.width, raw_capture.height);
+            self.note_capture_space(&raw_capture).await;
+            raw_capture
         };
-        self.cache_desktop_size(raw_capture.width, raw_capture.height);
-        self.note_capture_space(&raw_capture).await;
 
         // Warn when the target window extends past the visible desktop: the
         // portal only captures on-screen pixels, so the crop silently loses the
         // off-screen region while coordinate metadata still claims full size.
-        let off_screen_note = match crop_window.and_then(|window| window.bounds.as_ref()) {
-            Some(bounds) => self.off_screen_note_for_bounds(bounds).await,
-            None => None,
+        let off_screen_note = if niri_direct_capture {
+            None
+        } else {
+            match crop_window.and_then(|window| window.bounds.as_ref()) {
+                Some(bounds) => self.off_screen_note_for_bounds(bounds).await,
+                None => None,
+            }
         };
 
         let monitor_crop = match params.monitor {
@@ -1526,14 +1551,18 @@ impl ComputerUseLinux {
             None => None,
         };
 
-        let crop_rect = match (crop_window, monitor_crop) {
-            (Some(window), _) => Some(
-                self.window_crop_rect_for_capture(window, &raw_capture)
-                    .await
-                    .context("targeted screenshot crop failed")?,
-            ),
-            (None, Some((_, _, rect))) => Some(rect),
-            (None, None) => None,
+        let crop_rect = if niri_direct_capture {
+            None
+        } else {
+            match (crop_window, monitor_crop) {
+                (Some(window), _) => Some(
+                    self.window_crop_rect_for_capture(window, &raw_capture)
+                        .await
+                        .context("targeted screenshot crop failed")?,
+                ),
+                (None, Some((_, _, rect))) => Some(rect),
+                (None, None) => None,
+            }
         };
         let (capture, cropped) = match crop_rect {
             Some((x, y, width, height)) => {
@@ -1557,7 +1586,7 @@ impl ComputerUseLinux {
                     crop_window.is_some(),
                 )
             }
-            None => (raw_capture, false),
+            None => (raw_capture, niri_direct_capture),
         };
         let options = params.screenshot_options();
         let capture = crate::screenshot_impl::run_image_task(move || {
@@ -7477,6 +7506,10 @@ impl ComputerUseLinux {
                     }
                 };
                 let window_label = crop_window.as_ref().and_then(|window| window.title.clone());
+                let niri_direct_window = crop_window
+                    .as_ref()
+                    .filter(|window| niri_window_capture_applies(window));
+                let niri_direct_capture = niri_direct_window.is_some();
                 let raw_capture = {
                     let hold_started = std::time::Instant::now();
                     let _hold = self.indicator.hold_for_capture().await?;
@@ -7487,46 +7520,64 @@ impl ComputerUseLinux {
                             sleep(remaining).await;
                         }
                     }
-                    capture_screenshot_raw()
-                        .await
-                        .context("post-action screenshot failed")?
-                };
-                self.cache_desktop_size(raw_capture.width, raw_capture.height);
-                self.note_capture_space(&raw_capture).await;
-                let off_screen_note = match crop_window
-                    .as_ref()
-                    .and_then(|window| window.bounds.as_ref())
-                {
-                    Some(bounds) => self.off_screen_note_for_bounds(bounds).await,
-                    None => None,
-                };
-                let (raw_for_payload, cropped) = match crop_window.as_ref() {
-                    Some(window) => {
-                        let (x, y, width, height) = self
-                            .window_crop_rect_for_capture(window, &raw_capture)
+                    if let Some(window) = niri_direct_window {
+                        capture_niri_window(window)
                             .await
-                            .context("targeted post-action screenshot crop failed")?;
-                        let (raw_capture, bytes, width, height) =
-                            crate::screenshot_impl::run_image_task(move || {
-                                let (bytes, width, height) =
-                                    crop_png(&raw_capture.bytes, x, y, width, height)
-                                        .map_err(anyhow::Error::msg)
-                                        .context("targeted post-action screenshot crop failed")?;
-                                Ok((raw_capture, bytes, width, height))
-                            })
-                            .await?;
-                        (
-                            RawScreenshotCapture {
-                                mime_type: raw_capture.mime_type,
-                                bytes,
-                                source: raw_capture.source,
-                                width,
-                                height,
-                            },
-                            true,
-                        )
+                            .context("post-action screenshot failed")?
+                    } else {
+                        capture_screenshot_raw()
+                            .await
+                            .context("post-action screenshot failed")?
                     }
-                    None => (raw_capture, false),
+                };
+                if !niri_direct_capture {
+                    self.cache_desktop_size(raw_capture.width, raw_capture.height);
+                    self.note_capture_space(&raw_capture).await;
+                }
+                let off_screen_note = if niri_direct_capture {
+                    None
+                } else {
+                    match crop_window
+                        .as_ref()
+                        .and_then(|window| window.bounds.as_ref())
+                    {
+                        Some(bounds) => self.off_screen_note_for_bounds(bounds).await,
+                        None => None,
+                    }
+                };
+                let (raw_for_payload, cropped) = if niri_direct_capture {
+                    (raw_capture, true)
+                } else {
+                    match crop_window.as_ref() {
+                        Some(window) => {
+                            let (x, y, width, height) = self
+                                .window_crop_rect_for_capture(window, &raw_capture)
+                                .await
+                                .context("targeted post-action screenshot crop failed")?;
+                            let (raw_capture, bytes, width, height) =
+                                crate::screenshot_impl::run_image_task(move || {
+                                    let (bytes, width, height) =
+                                        crop_png(&raw_capture.bytes, x, y, width, height)
+                                            .map_err(anyhow::Error::msg)
+                                            .context(
+                                                "targeted post-action screenshot crop failed",
+                                            )?;
+                                    Ok((raw_capture, bytes, width, height))
+                                })
+                                .await?;
+                            (
+                                RawScreenshotCapture {
+                                    mime_type: raw_capture.mime_type,
+                                    bytes,
+                                    source: raw_capture.source,
+                                    width,
+                                    height,
+                                },
+                                true,
+                            )
+                        }
+                        None => (raw_capture, false),
+                    }
                 };
                 let prepared = crate::screenshot_impl::run_image_task(move || {
                     prepare_screenshot_payload(raw_for_payload, options)
@@ -13282,6 +13333,34 @@ fn clip_capture_rect(
     ))
 }
 
+/// The caption source for a window captured by niri's own action.
+const NIRI_WINDOW_SCREENSHOT_SOURCE: &str = "niri-screenshot-window";
+
+/// niri 26.04 leaves tiled window positions null; niri captures the window
+/// itself so targeted screenshots still work without a crop rectangle.
+fn niri_window_capture_applies(window: &WindowInfo) -> bool {
+    window.backend == registry::NIRI_BACKEND
+        && window.bounds.as_ref().and_then(window_crop_rect).is_none()
+}
+
+async fn capture_niri_window(window: &WindowInfo) -> Result<RawScreenshotCapture> {
+    let capture = crate::windowing::backends::niri::capture_window(window)
+        .await
+        .with_context(|| {
+            format!(
+                "niri screenshot-window failed for window_id {}",
+                window.window_id
+            )
+        })?;
+    Ok(RawScreenshotCapture {
+        mime_type: "image/png".to_string(),
+        bytes: capture.png,
+        source: NIRI_WINDOW_SCREENSHOT_SOURCE.to_string(),
+        width: capture.width,
+        height: capture.height,
+    })
+}
+
 /// Convert a window's bounds into a crop rectangle, if it has a usable origin
 /// and non-zero size.
 fn window_crop_rect(bounds: &crate::windowing::WindowBounds) -> Option<(i32, i32, u32, u32)> {
@@ -16928,6 +17007,51 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
                 .unwrap_err();
 
         assert!(error.to_string().contains("requires a resolved window"));
+    }
+
+    #[test]
+    fn niri_targeted_screenshots_fall_back_only_without_usable_bounds() {
+        let bounds = |x, y, width, height| WindowBounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        let window = |bounds| WindowInfo {
+            window_id: 7,
+            title: Some("Terminal".to_string()),
+            app_id: Some("kitty".to_string()),
+            wm_class: Some("kitty".to_string()),
+            pid: Some(42),
+            bounds,
+            workspace: Some(1),
+            focused: true,
+            hidden: false,
+            client_type: None,
+            backend: NIRI_BACKEND.to_string(),
+            terminal: None,
+        };
+
+        assert!(niri_window_capture_applies(&window(Some(bounds(
+            None, None, 800, 600
+        )))));
+        assert!(niri_window_capture_applies(&window(None)));
+        assert!(niri_window_capture_applies(&window(Some(bounds(
+            Some(10),
+            Some(20),
+            0,
+            600
+        )))));
+        assert!(!niri_window_capture_applies(&window(Some(bounds(
+            Some(10),
+            Some(20),
+            800,
+            600
+        )))));
+
+        let mut other_backend = window(Some(bounds(None, None, 800, 600)));
+        other_backend.backend = GNOME_SHELL_EXTENSION_BACKEND.to_string();
+        assert!(!niri_window_capture_applies(&other_backend));
     }
 
     #[test]
