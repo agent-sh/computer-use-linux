@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. The `screenshot` tool, `get_app_state`, and `screenshot_after="window"` capture the window through niri's `screenshot-window` action by id instead of refusing to crop the desktop. niri also puts the capture in the clipboard.
+- Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. When no screenshot backend is forced, the `screenshot` tool and `screenshot_after="window"` capture the window through niri's `screenshot-window` action by id instead of refusing to crop the desktop; read-only `get_app_state` keeps refusing because that action also replaces the clipboard.
 
 ## [0.7.68] - 2026-12-09
 

@@ -603,6 +603,16 @@ fn forced_backend() -> Result<Option<ScreenshotBackend>> {
     }
 }
 
+/// True when the environment pins a screenshot backend, including an invalid
+/// value that will be rejected by `forced_backend`.
+pub(crate) fn screenshot_backend_forced() -> bool {
+    screenshot_backend_forced_value(std::env::var(SCREENSHOT_BACKEND_ENV).ok().as_deref())
+}
+
+fn screenshot_backend_forced_value(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty())
+}
+
 pub async fn capture_screenshot() -> Result<ScreenshotCapture> {
     let _pipeline = screenshot_pipeline_permit().await?;
     let raw = capture_screenshot_raw().await?;
@@ -1582,6 +1592,15 @@ mod tests {
 
         std::env::remove_var(SCREENSHOT_BACKEND_ENV);
         assert_eq!(forced_backend().unwrap(), None);
+    }
+
+    #[test]
+    fn forced_backend_flag_treats_blank_as_unset() {
+        assert!(!screenshot_backend_forced_value(None));
+        assert!(!screenshot_backend_forced_value(Some("")));
+        assert!(!screenshot_backend_forced_value(Some("   ")));
+        assert!(screenshot_backend_forced_value(Some("portal")));
+        assert!(screenshot_backend_forced_value(Some("bogus")));
     }
 
     #[tokio::test]

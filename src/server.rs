@@ -1023,17 +1023,6 @@ impl ComputerUseLinux {
                     // not grab the desktop (and raise a portal prompt) only to
                     // discard it.
                     ensure_readonly_screenshot_target_is_visible(window)?;
-                    if niri_window_capture_applies(window) {
-                        let raw = {
-                            let _hold = self.indicator.hold_for_capture().await?;
-                            capture_niri_window(window).await?
-                        };
-                        screenshot_captured = Some(true);
-                        return crate::screenshot_impl::run_image_task(move || {
-                            prepare_screenshot_payload(raw, screenshot_options)
-                        })
-                        .await;
-                    }
                 }
                 let raw = {
                     let _hold = self.indicator.hold_for_capture().await?;
@@ -13341,6 +13330,7 @@ const NIRI_WINDOW_SCREENSHOT_SOURCE: &str = "niri-screenshot-window";
 fn niri_window_capture_applies(window: &WindowInfo) -> bool {
     window.backend == registry::NIRI_BACKEND
         && window.bounds.as_ref().and_then(window_crop_rect).is_none()
+        && !crate::screenshot_impl::screenshot_backend_forced()
 }
 
 async fn capture_niri_window(window: &WindowInfo) -> Result<RawScreenshotCapture> {
@@ -17011,6 +17001,10 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
 
     #[test]
     fn niri_targeted_screenshots_fall_back_only_without_usable_bounds() {
+        let _env = crate::pixelflux::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _forced = EnvVarGuard::unset("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND");
         let bounds = |x, y, width, height| WindowBounds {
             x,
             y,
@@ -17052,6 +17046,11 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
         let mut other_backend = window(Some(bounds(None, None, 800, 600)));
         other_backend.backend = GNOME_SHELL_EXTENSION_BACKEND.to_string();
         assert!(!niri_window_capture_applies(&other_backend));
+
+        std::env::set_var("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND", "portal");
+        assert!(!niri_window_capture_applies(&window(Some(bounds(
+            None, None, 800, 600
+        )))));
     }
 
     #[test]
