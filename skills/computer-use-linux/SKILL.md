@@ -91,9 +91,11 @@ user environment when the host does not pass it; without it, discovery needs an
 unambiguous socket matching `WAYLAND_DISPLAY`. Window listing and
 exact focus use `niri msg` with a direct IPC fallback. Missing positions or
 unknown/mixed output scaling leave window-relative coordinates unavailable;
-targeted screenshots fall back to niri's `screenshot-window` action by window
-id, which also copies the capture to the clipboard. Focus the target and
-inspect a fresh full-screen screenshot before using desktop coordinates.
+the `screenshot` tool and `screenshot_after: "window"` fall back to niri's
+`screenshot-window` action by window id when no screenshot backend is forced,
+which also copies the capture to the clipboard. `get_app_state` keeps refusing
+without bounds as a read-only call. Focus the target and inspect a fresh
+full-screen screenshot before using desktop coordinates.
 
 On GNOME Wayland, log out and back in after `setup-window-targeting` if the GNOME Shell extension was newly installed.
 

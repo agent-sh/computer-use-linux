@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update every install at once: the npm package, the plugin, `install.sh` and cargo. A binary from 0.7.68 or earlier probes the extension through `gdbus`, so once the new extension is loaded its doctor reports the extension as not working and `can_focus_windows: false`, though its own window calls still work. Its MCP instructions then tell the agent to call `setup_window_targeting`, and that older setup writes its own `extension.js` over the new one without the caller check and asks for a new login. Its `install.sh` does the same. After updating every install, run `setup_window_targeting` once more from the new binary if an older one ran it.
 
 - Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. The `screenshot` tool, `get_app_state`, and `screenshot_after="window"` capture the window through niri's `screenshot-window` action by id instead of refusing to crop the desktop. niri also puts the capture in the clipboard.
+- Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. When no screenshot backend is forced, the `screenshot` tool and `screenshot_after="window"` capture the window through niri's `screenshot-window` action by id instead of refusing to crop the desktop; read-only `get_app_state` keeps refusing because that action also replaces the clipboard.
 
 ## [0.7.68] - 2026-12-09
 
