@@ -982,6 +982,11 @@ fn windowing_report(platform: &PlatformReport) -> WindowingReport {
             "A Hyprland window backend is available for list_windows, focused_window, and targeted input verification."
         } else if niri.ok {
             "A niri window backend is available for list_windows, focused_window, and targeted input verification."
+        } else if backends
+            .get(UMBRIEL_BACKEND)
+            .is_some_and(|check| check.ok)
+        {
+            "An Umbriel window backend is available for list_windows, focused_window, and targeted input verification."
         } else {
             "A window listing backend is available for list_windows, focused_window, and targeted input verification."
         }
@@ -1152,6 +1157,15 @@ fn readiness_report_with_portal_keyboard(
         if platform.gnome_shell_version.ok && !platform.gnome_screenshot.ok {
             warnings.push(SCREENSHOT_MISSING_GNOME_FALLBACK.to_string());
         }
+        if is_umbriel_platform(platform, windowing)
+            && !platform.dms_screenshot.ok
+            && !platform.grim.ok
+        {
+            warnings.push(
+                "On Umbriel without grim or dms, xdg-desktop-portal-umbriel captures only one output on multi-output layouts and cannot capture per-monitor or background windows. Install grim for full multi-output, mixed-DPI, and window capture."
+                    .to_string(),
+            );
+        }
     } else {
         blockers.push(SCREENSHOT_UNAVAILABLE.to_string());
     }
@@ -1174,7 +1188,7 @@ fn readiness_report_with_portal_keyboard(
         "Enable a keyboard-capable input backend: enable the XDG RemoteDesktop portal or install wtype on compatible Wayland compositors, install xdotool for X11, or start ydotoold with a socket accessible to this desktop user."
             .to_string()
     } else if !screenshot_routes_detected {
-        "Enable a screenshot route: install grim on Sway, Hyprland, niri, river or labwc, install an XDG desktop portal backend that implements Screenshot for this desktop, or install gnome-screenshot. Accessibility-tree actions work meanwhile."
+        "Enable a screenshot route: install grim on Sway, Hyprland, niri, river, labwc or Umbriel, install an XDG desktop portal backend that implements Screenshot for this desktop, or install gnome-screenshot. Accessibility-tree actions work meanwhile."
             .to_string()
     } else {
         SCREENSHOT_UNVERIFIED_NEXT_STEP.to_string()
@@ -1234,6 +1248,17 @@ fn is_cosmic_wayland_platform(platform: &PlatformReport) -> bool {
         .as_deref()
         .is_some_and(|desktop| desktop.to_ascii_lowercase().contains("cosmic"))
         && platform.xdg_session_type.as_deref() == Some("wayland")
+}
+
+fn is_umbriel_platform(platform: &PlatformReport, windowing: &WindowingReport) -> bool {
+    platform
+        .xdg_current_desktop
+        .as_deref()
+        .is_some_and(|desktop| desktop.to_ascii_lowercase().contains("umbriel"))
+        || windowing
+            .backends
+            .get(UMBRIEL_BACKEND)
+            .is_some_and(|check| check.ok)
 }
 
 pub(crate) fn can_build_accessibility_tree_now() -> bool {
@@ -3351,6 +3376,45 @@ pub(crate) mod tests {
         assert_eq!(
             capabilities.preferred.window_control.as_deref(),
             Some(NIRI_BACKEND)
+        );
+    }
+
+    #[test]
+    fn umbriel_readiness_warns_when_only_portal_screenshot_is_available() {
+        let mut platform = platform_report();
+        platform.xdg_session_type = Some("wayland".to_string());
+        platform.xdg_current_desktop = Some("umbriel".to_string());
+        platform.wayland_display = Some("wayland-0".to_string());
+        platform.grim = Check::fail("missing");
+        platform.dms_screenshot = Check::fail("missing");
+        let portals = portal_report(Check::fail("missing"));
+        let accessibility = accessibility_report(Check::ok("bus"), Check::ok("true"));
+        let mut windowing = windowing_report(true, true);
+        windowing
+            .backends
+            .insert(UMBRIEL_BACKEND.to_string(), Check::ok("ok"));
+        let mut input = input_report(true);
+        input.wtype = Check::ok("/usr/bin/wtype");
+
+        let report = readiness_report(&platform, &portals, &accessibility, &windowing, &input);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("xdg-desktop-portal-umbriel")),
+            "expected Umbriel portal-only warning, got {:?}",
+            report.warnings
+        );
+
+        platform.grim = Check::ok("/usr/bin/grim");
+        let with_grim = readiness_report(&platform, &portals, &accessibility, &windowing, &input);
+        assert!(
+            !with_grim
+                .warnings
+                .iter()
+                .any(|w| w.contains("xdg-desktop-portal-umbriel")),
+            "unexpected Umbriel portal-only warning when grim is available: {:?}",
+            with_grim.warnings
         );
     }
 }
