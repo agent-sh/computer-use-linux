@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Umbriel mixed-DPI multi-monitor layouts now report window bounds, support per-monitor screenshots, and place the uinput absolute pointer against `grim`'s max-scale all-outputs capture (clamped to at least 1.0), while keeping single-output portal fallback placement. `all_outputs_capture_expected` now accounts for `grim`, workspace parsing accepts Umbriel 1.1 `ws-<index>` and `<output>:ws-<index>` names, `screenshot` with `raise_window=false` captures unfocused, occluded, or hidden-workspace Umbriel windows directly via `grim -T` (`umbriel-grim-toplevel`) scaled to capture-space bounds, and `doctor` names the Umbriel backend and warns on multi-output sessions when only the single-output portal route is available.
+- Umbriel layouts whose outputs use different scales now work. `grim -` captures all outputs at the greatest output scale, so window bounds, per-monitor screenshots and the uinput pointer now use that capture space instead of reporting no bounds. A single-output portal capture still places correctly. Window bounds are published before the first screenshot when `grim` is installed, not only with `dms`. Thanks to [@MareDevi](https://github.com/MareDevi) ([#578](https://github.com/agent-sh/computer-use-linux/pull/578)).
+- Umbriel 1.1 workspace names (`ws-<index>` and `<output>:ws-<index>`) now give the window's workspace index.
+- On Umbriel, `screenshot` with `raise_window=false` captures an unfocused, covered or hidden-workspace window through `grim -T` (source `umbriel-grim-toplevel`) without raising it. The image is scaled to the window's bounds, so `relative=true` input maps the same way as from a desktop crop. When `grim -T` fails (grim before 1.5), a visible window is still cropped from the desktop capture.
+- `doctor` names the Umbriel window backend and warns on a multi-output Umbriel session when only the single-output portal can capture.
 
 ## [0.7.71] - 2026-12-15
 

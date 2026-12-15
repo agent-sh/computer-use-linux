@@ -1519,7 +1519,7 @@ impl ComputerUseLinux {
     ///
     /// Returns `None` to fall through to the regular capture path when the
     /// window is already focused and visible with usable bounds, or when
-    /// `grim -T` fails on a focused, visible window whose bounds are `None`.
+    /// `grim -T` fails on a visible window that is focused or has bounds.
     async fn umbriel_background_screenshot(
         &self,
         target: &WindowTarget,
@@ -1546,10 +1546,10 @@ impl ComputerUseLinux {
         let capture = match crate::windowing::backends::umbriel::capture_window(&window).await {
             Ok(capture) => capture,
             Err(error) => {
-                // If `grim -T` is unsupported (older grim or missing
-                // ext-image-copy-capture) on an already focused, visible window
-                // whose bounds were omitted, fall through to the regular path.
-                if window.focused && !window.hidden {
+                // When `grim -T` is unsupported (grim before 1.5, or no
+                // ext-image-copy-capture), a visible window that is focused or
+                // has bounds can still be cropped from the desktop capture.
+                if !window.hidden && (window.focused || window.bounds.is_some()) {
                     return None;
                 }
                 crate::screenshot_impl::record_capture_attempt(Err(&error));
@@ -1565,11 +1565,15 @@ impl ComputerUseLinux {
                     .await
                     .ok()
                     .and_then(|relisted| relisted.bounds)
+                    .or_else(|| window.bounds.clone())
             }
             None => window.bounds.clone(),
         };
+        // A difference of one pixel per axis is rounding; skip the re-encode.
         let raw = match capture_bounds.filter(|b| {
-            b.width > 0 && b.height > 0 && (b.width != capture.width || b.height != capture.height)
+            b.width > 0
+                && b.height > 0
+                && (b.width.abs_diff(capture.width) > 1 || b.height.abs_diff(capture.height) > 1)
         }) {
             Some(bounds) => {
                 let (tw, th) = (bounds.width, bounds.height);
