@@ -144,7 +144,7 @@ pub async fn capture_window(window: &WindowInfo) -> Result<WindowCapture> {
         );
     }
     let mut command = Command::new("grim");
-    command.args(["-t", "png", "-T", &full_id, "-"]);
+    command.args(grim_toplevel_args(&full_id));
     let output = command_runner::output_with_limit(
         command,
         "capture an Umbriel window with grim -T",
@@ -167,6 +167,22 @@ pub async fn capture_window(window: &WindowInfo) -> Result<WindowCapture> {
         width,
         height,
     })
+}
+
+fn grim_toplevel_args(full_id: &str) -> [&str; 5] {
+    ["-t", "png", "-T", full_id, "-"]
+}
+
+/// Whether the running Umbriel session currently has more than one enabled output.
+pub(crate) fn has_multiple_enabled_outputs() -> bool {
+    if cfg!(test) || !is_umbriel_session() {
+        return false;
+    }
+    umbriel_output(OUTPUTS_ARGS)
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| parse_enabled_outputs(&output.stdout))
+        .is_some_and(|outputs| outputs.len() > 1)
 }
 
 async fn resolve_full_id(window_id: u64) -> Result<String> {
@@ -256,6 +272,14 @@ impl CaptureLayout {
     }
 }
 
+/// Whether a desktop name string (colon-, semicolon-, or comma-separated)
+/// contains an `umbriel` token.
+pub(crate) fn desktop_names_umbriel(value: &str) -> bool {
+    value
+        .split([':', ';', ','])
+        .any(|token| token.trim().eq_ignore_ascii_case("umbriel"))
+}
+
 /// Whether the server runs in an Umbriel session: the desktop names say so,
 /// or the compositor's socket is there. A session started without
 /// `XDG_CURRENT_DESKTOP` still lists windows through the socket, so the
@@ -268,11 +292,7 @@ pub(crate) fn is_umbriel_session() -> bool {
     ]
     .iter()
     .filter_map(|key| std::env::var(key).ok())
-    .any(|value| {
-        value
-            .split([':', ';', ','])
-            .any(|token| token.trim().eq_ignore_ascii_case("umbriel"))
-    });
+    .any(|value| desktop_names_umbriel(&value));
     named
         || std::env::var_os("UMBRIEL_SOCKET").is_some_and(|path| is_socket(Path::new(&path)))
         || inferred_socket().is_some()
@@ -461,10 +481,11 @@ impl CaptureLayout {
         covers_every_output.then_some(layout)
     }
 
-    /// The union of enabled outputs scaled by their greatest scale factor.
-    /// When all outputs share a scale this equals that scale; on mixed-DPI
-    /// layouts `grim -` defaults to the greatest output scale factor, producing
-    /// a uniform linear mapping of the logical layout.
+    /// The union of enabled outputs scaled by their greatest scale factor
+    /// (clamped to at least 1.0, matching `grim -`'s default). When all outputs
+    /// share a scale >= 1.0 this equals that scale; on mixed-DPI layouts
+    /// `grim -` defaults to the greatest output scale factor, producing a
+    /// uniform linear mapping of the logical layout.
     fn union_of(outputs: &[EnabledOutput]) -> Option<Self> {
         if outputs.is_empty()
             || outputs
@@ -473,7 +494,10 @@ impl CaptureLayout {
         {
             return None;
         }
-        let scale = outputs.iter().map(|output| output.scale).reduce(f64::max)?;
+        let scale = outputs
+            .iter()
+            .map(|output| output.scale.max(1.0))
+            .fold(1.0, f64::max);
         Some(Self {
             origin_x: outputs.iter().map(|output| output.x).min()?,
             origin_y: outputs.iter().map(|output| output.y).min()?,
@@ -560,21 +584,22 @@ fn parse_window_id(id: &str) -> Result<u64> {
         .with_context(|| format!("failed to parse Umbriel window id {id:?}"))
 }
 
-/// Workspaces are named `<output>:<index>` (e.g. `eDP-2:4`) or `ws-<index>`
-/// (e.g. `ws-3` on Umbriel 1.1+).
+/// Workspaces are named `<output>:<index>` (e.g. `eDP-2:4`), `ws-<index>`
+/// (e.g. `ws-3` on Umbriel 1.1+), or `<output>:ws-<index>` (e.g. `eDP-1:ws-3`).
 fn parse_workspace_index(workspace: &str) -> Option<i32> {
-    let trimmed = workspace.trim();
-    if let Some(index) = trimmed
+    let suffix = workspace
+        .trim()
         .rsplit(':')
         .next()
-        .and_then(|s| s.trim().parse().ok())
-    {
-        return Some(index);
-    }
-    trimmed
+        .unwrap_or(workspace.trim())
+        .trim();
+    suffix
         .strip_prefix("ws-")
-        .or_else(|| trimmed.strip_prefix("WS-"))
-        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| suffix.strip_prefix("WS-"))
+        .unwrap_or(suffix)
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn command_detail(output: &std::process::Output) -> String {
@@ -990,6 +1015,39 @@ mod tests {
     #[test]
     fn workspace_index_is_the_part_after_the_output_name() {
         assert_eq!(parse_workspace_index("eDP-2:4"), Some(4));
+        assert_eq!(parse_workspace_index("ws-3"), Some(3));
+        assert_eq!(parse_workspace_index("eDP-1:ws-3"), Some(3));
+        assert_eq!(parse_workspace_index("HDMI-A-1:WS-11"), Some(11));
+        assert_eq!(parse_workspace_index("eDP-1:main"), None);
         assert_eq!(parse_workspace_index("scratch"), None);
+    }
+
+    #[test]
+    fn grim_toplevel_args_pins_png_toplevel_stdout_flags() {
+        assert_eq!(
+            grim_toplevel_args("67c48d415b1ba3c5a332de5ca4a4c382"),
+            ["-t", "png", "-T", "67c48d415b1ba3c5a332de5ca4a4c382", "-"]
+        );
+    }
+
+    #[test]
+    fn sub_unit_scales_clamp_union_capture_scale_to_one() {
+        let sub_unit = r#"[
+            {"name":"DP-1","enabled":true,"position":{"x":0,"y":0},
+             "logical_size":{"width":1920,"height":1080},"scale":0.75},
+            {"name":"DP-2","enabled":true,"position":{"x":1920,"y":0},
+             "logical_size":{"width":1920,"height":1080},"scale":0.8}
+        ]"#;
+        let layout = parse_capture_layout(sub_unit.as_bytes(), ALL_OUTPUTS).unwrap();
+        assert_eq!(layout.scale, 1.0);
+        assert_eq!(fit(sub_unit, 3840, 1080), CaptureFit::WholeLayout);
+    }
+
+    #[test]
+    fn desktop_names_umbriel_matches_whole_tokens_only() {
+        assert!(desktop_names_umbriel("umbriel"));
+        assert!(desktop_names_umbriel("Umbriel"));
+        assert!(desktop_names_umbriel("sway:umbriel"));
+        assert!(!desktop_names_umbriel("my-umbriel-fork"));
     }
 }

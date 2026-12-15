@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Umbriel mixed-DPI multi-monitor layouts now report window bounds, support per-monitor screenshots, and place the uinput absolute pointer against `grim`'s max-scale all-outputs capture (clamped to at least 1.0), while keeping single-output portal fallback placement. `all_outputs_capture_expected` now accounts for `grim`, workspace parsing accepts Umbriel 1.1 `ws-<index>` and `<output>:ws-<index>` names, `screenshot` with `raise_window=false` captures unfocused, occluded, or hidden-workspace Umbriel windows directly via `grim -T` (`umbriel-grim-toplevel`) scaled to capture-space bounds, and `doctor` names the Umbriel backend and warns on multi-output sessions when only the single-output portal route is available.
+
 ## [0.7.71] - 2026-12-15
 
 ### Fixed

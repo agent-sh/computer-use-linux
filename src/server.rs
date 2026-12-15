@@ -1510,12 +1510,16 @@ impl ComputerUseLinux {
     }
 
     /// Umbriel direct window capture: when the caller asks not to raise the
-    /// window (or it is hidden/unfocused) and `grim` is available, capture just
-    /// that window via `grim -T <id>` (`ext_foreign_toplevel_image_capture_source_manager_v1`
+    /// window (`raise_window=false`) and `grim` is available, capture just that
+    /// window via `grim -T <id>` (`ext_foreign_toplevel_image_capture_source_manager_v1`
     /// + `ext_image_copy_capture_manager_v1`) without raising or stealing focus.
+    /// Scales the captured PNG to the window's capture-space bounds when bounds
+    /// exist so `coordinate_width`/`coordinate_height` match `window.bounds`
+    /// for subsequent `relative=true` pointer input.
+    ///
     /// Returns `None` to fall through to the regular capture path when the
-    /// window is already focused and visible (so desktop-crop coordinates stay
-    /// aligned with `window.bounds` for window-relative pointer input).
+    /// window is already focused and visible with usable bounds, or when
+    /// `grim -T` fails on a focused, visible window whose bounds are `None`.
     async fn umbriel_background_screenshot(
         &self,
         target: &WindowTarget,
@@ -1530,28 +1534,75 @@ impl ComputerUseLinux {
         }
         let windows = list_windows().await.ok()?;
         let window = resolve_window_target(&windows, target).ok()?.clone();
-        if window.backend != crate::windowing::backends::umbriel::UMBRIEL_BACKEND
-            || (window.focused && !window.hidden && window.bounds.is_some())
-        {
+        if !umbriel_background_screenshot_applies(
+            true,
+            params.raise_window.unwrap_or(true),
+            false,
+            true,
+            &window,
+        ) {
             return None;
         }
-        let result = async {
-            let capture = crate::windowing::backends::umbriel::capture_window(&window).await?;
-            Ok(RawScreenshotCapture {
+        let capture = match crate::windowing::backends::umbriel::capture_window(&window).await {
+            Ok(capture) => capture,
+            Err(error) => {
+                // If `grim -T` is unsupported (older grim or missing
+                // ext-image-copy-capture) on an already focused, visible window
+                // whose bounds were omitted, fall through to the regular path.
+                if window.focused && !window.hidden {
+                    return None;
+                }
+                crate::screenshot_impl::record_capture_attempt(Err(&error));
+                return Some(Err(error.context("targeted screenshot failed")));
+            }
+        };
+        // Re-read the window's capture-space bounds against the latest desktop
+        // capture when one exists, so relative coordinates from this image align
+        // with `window_relative_point` on mixed-DPI layouts.
+        let capture_bounds = match crate::screenshot_impl::last_capture_size() {
+            Some((cw, ch)) => {
+                crate::windowing::backends::umbriel::window_for_capture(&window, cw, ch)
+                    .await
+                    .ok()
+                    .and_then(|relisted| relisted.bounds)
+            }
+            None => window.bounds.clone(),
+        };
+        let raw = match capture_bounds.filter(|b| {
+            b.width > 0 && b.height > 0 && (b.width != capture.width || b.height != capture.height)
+        }) {
+            Some(bounds) => {
+                let (tw, th) = (bounds.width, bounds.height);
+                let png = capture.png;
+                let scaled = match crate::screenshot_impl::run_image_task(move || {
+                    scale_png_exact(&png, tw, th)
+                })
+                .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        return Some(Err(error.context("targeted screenshot resize failed")));
+                    }
+                };
+                RawScreenshotCapture {
+                    mime_type: "image/png".to_string(),
+                    bytes: scaled,
+                    source: crate::windowing::backends::umbriel::UMBRIEL_WINDOW_SCREENSHOT_SOURCE
+                        .to_string(),
+                    width: tw,
+                    height: th,
+                }
+            }
+            None => RawScreenshotCapture {
                 mime_type: "image/png".to_string(),
                 bytes: capture.png,
                 source: crate::windowing::backends::umbriel::UMBRIEL_WINDOW_SCREENSHOT_SOURCE
                     .to_string(),
                 width: capture.width,
                 height: capture.height,
-            })
-        }
-        .await;
-        crate::screenshot_impl::record_capture_attempt(result.as_ref());
-        let raw = match result {
-            Ok(raw) => raw,
-            Err(error) => return Some(Err(error.context("targeted screenshot failed"))),
+            },
         };
+        crate::screenshot_impl::record_capture_attempt(Ok(&raw));
         let options = params.screenshot_options();
         let capture = match crate::screenshot_impl::run_image_task(move || {
             prepare_screenshot_payload(raw, options)
@@ -5755,7 +5806,10 @@ struct ScreenshotParams {
     #[serde(default)]
     title: Option<String>,
     /// Raise the targeted window before capture (default true). Ignored without
-    /// a window target.
+    /// a window target. On Umbriel, `raise_window=false` captures unfocused,
+    /// occluded, or hidden-workspace windows directly via `grim -T`
+    /// (`umbriel-grim-toplevel`) when `grim` is installed and no screenshot
+    /// backend is forced.
     #[serde(default)]
     raise_window: Option<bool>,
     /// Capture the whole desktop even when a window is targeted (default false).
@@ -13780,6 +13834,38 @@ fn apply_window_relative_scroll_coordinates(
     Ok(())
 }
 
+fn umbriel_background_screenshot_applies(
+    is_umbriel_session: bool,
+    raise_window: bool,
+    backend_forced: bool,
+    grim_available: bool,
+    window: &WindowInfo,
+) -> bool {
+    if !is_umbriel_session || raise_window || backend_forced || !grim_available {
+        return false;
+    }
+    if window.backend != crate::windowing::backends::umbriel::UMBRIEL_BACKEND {
+        return false;
+    }
+    !(window.focused && !window.hidden && window.bounds.is_some())
+}
+
+fn scale_png_exact(raw: &[u8], target_width: u32, target_height: u32) -> Result<Vec<u8>> {
+    use std::io::Cursor;
+    let img = image::load_from_memory_with_format(raw, image::ImageFormat::Png)
+        .context("decode png for capture-space scaling")?;
+    let resized = img.resize_exact(
+        target_width,
+        target_height,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut out = Vec::new();
+    resized
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .context("encode capture-space scaled png")?;
+    Ok(out)
+}
+
 /// Crop a PNG image to `(x, y, w, h)` (clamped to the image), returning the
 /// re-encoded PNG and the actual cropped dimensions.
 fn crop_png(
@@ -20772,6 +20858,82 @@ esac
             height: 600,
         });
         window
+    }
+
+    #[test]
+    fn umbriel_background_screenshot_routing_respects_focus_force_and_session() {
+        let mut focused_visible = umbriel_window_with_bounds(0, 0);
+        focused_visible.focused = true;
+        focused_visible.hidden = false;
+        // Focused, visible window with bounds falls through to desktop crop.
+        assert!(!umbriel_background_screenshot_applies(
+            true,
+            false,
+            false,
+            true,
+            &focused_visible
+        ));
+
+        // Focused, visible window without bounds tries direct grim -T.
+        let mut focused_no_bounds = focused_visible.clone();
+        focused_no_bounds.bounds = None;
+        assert!(umbriel_background_screenshot_applies(
+            true,
+            false,
+            false,
+            true,
+            &focused_no_bounds
+        ));
+
+        // Unfocused or hidden window uses direct grim -T when raise_window=false.
+        let mut unfocused = focused_visible.clone();
+        unfocused.focused = false;
+        assert!(umbriel_background_screenshot_applies(
+            true, false, false, true, &unfocused
+        ));
+        let mut hidden = focused_visible.clone();
+        hidden.hidden = true;
+        assert!(umbriel_background_screenshot_applies(
+            true, false, false, true, &hidden
+        ));
+
+        // Skipped when raise_window=true, backend is forced, grim is absent,
+        // session is not Umbriel, or window belongs to another backend.
+        assert!(!umbriel_background_screenshot_applies(
+            true, true, false, true, &unfocused
+        ));
+        assert!(!umbriel_background_screenshot_applies(
+            true, false, true, true, &unfocused
+        ));
+        assert!(!umbriel_background_screenshot_applies(
+            true, false, false, false, &unfocused
+        ));
+        assert!(!umbriel_background_screenshot_applies(
+            false, false, false, true, &unfocused
+        ));
+        let mut other_backend = unfocused.clone();
+        other_backend.backend = registry::NIRI_BACKEND.to_string();
+        assert!(!umbriel_background_screenshot_applies(
+            true,
+            false,
+            false,
+            true,
+            &other_backend
+        ));
+    }
+
+    #[test]
+    fn scale_png_exact_matches_capture_space_bounds() {
+        use std::io::Cursor;
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::new(100, 50));
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let scaled = scale_png_exact(&png, 125, 63).unwrap();
+        assert_eq!(
+            crate::screenshot_impl::png_dimensions(&scaled).unwrap(),
+            (125, 63)
+        );
     }
 
     #[tokio::test]

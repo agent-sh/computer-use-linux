@@ -1157,14 +1157,12 @@ fn readiness_report_with_portal_keyboard(
         if platform.gnome_shell_version.ok && !platform.gnome_screenshot.ok {
             warnings.push(SCREENSHOT_MISSING_GNOME_FALLBACK.to_string());
         }
-        if is_umbriel_platform(platform, windowing)
-            && !platform.dms_screenshot.ok
-            && !platform.grim.ok
-        {
-            warnings.push(
-                "On Umbriel without grim or dms, xdg-desktop-portal-umbriel captures only one output on multi-output layouts and cannot capture per-monitor or background windows. Install grim for full multi-output, mixed-DPI, and window capture."
-                    .to_string(),
-            );
+        if let Some(warning) = umbriel_portal_only_warning(
+            platform,
+            windowing,
+            crate::windowing::backends::umbriel::has_multiple_enabled_outputs(),
+        ) {
+            warnings.push(warning);
         }
     } else {
         blockers.push(SCREENSHOT_UNAVAILABLE.to_string());
@@ -1254,11 +1252,30 @@ fn is_umbriel_platform(platform: &PlatformReport, windowing: &WindowingReport) -
     platform
         .xdg_current_desktop
         .as_deref()
-        .is_some_and(|desktop| desktop.to_ascii_lowercase().contains("umbriel"))
+        .is_some_and(crate::windowing::backends::umbriel::desktop_names_umbriel)
         || windowing
             .backends
             .get(UMBRIEL_BACKEND)
             .is_some_and(|check| check.ok)
+}
+
+fn umbriel_portal_only_warning(
+    platform: &PlatformReport,
+    windowing: &WindowingReport,
+    multi_output: bool,
+) -> Option<String> {
+    if multi_output
+        && is_umbriel_platform(platform, windowing)
+        && !platform.dms_screenshot.ok
+        && !platform.grim.ok
+    {
+        Some(
+            "On Umbriel without grim or dms, xdg-desktop-portal-umbriel captures only one output on multi-output layouts and cannot capture per-monitor or background windows. Install grim for full multi-output, mixed-DPI, and window capture."
+                .to_string(),
+        )
+    } else {
+        None
+    }
 }
 
 pub(crate) fn can_build_accessibility_tree_now() -> bool {
@@ -3380,41 +3397,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn umbriel_readiness_warns_when_only_portal_screenshot_is_available() {
+    fn umbriel_readiness_warns_only_for_multi_output_portal_fallback() {
         let mut platform = platform_report();
         platform.xdg_session_type = Some("wayland".to_string());
         platform.xdg_current_desktop = Some("umbriel".to_string());
         platform.wayland_display = Some("wayland-0".to_string());
         platform.grim = Check::fail("missing");
         platform.dms_screenshot = Check::fail("missing");
-        let portals = portal_report(Check::fail("missing"));
-        let accessibility = accessibility_report(Check::ok("bus"), Check::ok("true"));
         let mut windowing = windowing_report(true, true);
         windowing
             .backends
             .insert(UMBRIEL_BACKEND.to_string(), Check::ok("ok"));
-        let mut input = input_report(true);
-        input.wtype = Check::ok("/usr/bin/wtype");
 
-        let report = readiness_report(&platform, &portals, &accessibility, &windowing, &input);
+        // Single-output Umbriel needs no portal-only warning.
+        assert!(umbriel_portal_only_warning(&platform, &windowing, false).is_none());
+
+        // Multi-output Umbriel without grim or dms warns.
+        let warning = umbriel_portal_only_warning(&platform, &windowing, true);
         assert!(
-            report
-                .warnings
-                .iter()
-                .any(|w| w.contains("xdg-desktop-portal-umbriel")),
-            "expected Umbriel portal-only warning, got {:?}",
-            report.warnings
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("xdg-desktop-portal-umbriel")),
+            "expected Umbriel portal-only warning, got {warning:?}"
         );
 
+        // With grim available, no warning is emitted.
         platform.grim = Check::ok("/usr/bin/grim");
-        let with_grim = readiness_report(&platform, &portals, &accessibility, &windowing, &input);
-        assert!(
-            !with_grim
-                .warnings
-                .iter()
-                .any(|w| w.contains("xdg-desktop-portal-umbriel")),
-            "unexpected Umbriel portal-only warning when grim is available: {:?}",
-            with_grim.warnings
-        );
+        assert!(umbriel_portal_only_warning(&platform, &windowing, true).is_none());
+
+        // Substring desktop names do not match Umbriel.
+        platform.grim = Check::fail("missing");
+        platform.xdg_current_desktop = Some("my-umbriel-fork".to_string());
+        windowing.backends.clear();
+        assert!(!is_umbriel_platform(&platform, &windowing));
+        assert!(umbriel_portal_only_warning(&platform, &windowing, true).is_none());
     }
 }

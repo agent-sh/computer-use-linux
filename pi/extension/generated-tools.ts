@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.71";
-export const GENERATED_TOOL_CATALOG_HASH = "d91febefd3341f18a7eef6b231a15db6d2bb44a91693aa740d97f4752a7c796b";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "a80a0fb2ef9b1231d46e5a8ea005ddc6e5de1fdbf13966ddac37fd5f93718002";
+export const GENERATED_TOOL_CATALOG_HASH = "a4644d3b7be9807a7c9dd67ecd6ea6e931059304d19d9ba8adb27ded89d8d01d";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "e9681ce0b947a1c0134824e2b92ba4cb01c124b22219754f1fe8dfd6e0243d86";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -2497,7 +2497,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "raise_window": {
           "default": null,
-          "description": "Raise the targeted window before capture (default true). Ignored without\na window target.",
+          "description": "Raise the targeted window before capture (default true). Ignored without\na window target. On Umbriel, `raise_window=false` captures unfocused,\noccluded, or hidden-workspace windows directly via `grim -T`\n(`umbriel-grim-toplevel`) when `grim` is installed and no screenshot\nbackend is forced.",
           "type": [
             "boolean",
             "null"
