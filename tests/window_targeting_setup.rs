@@ -24,10 +24,11 @@ const BINARY: &str = env!("CARGO_BIN_EXE_computer-use-linux");
 // The default build identity, as in scripts/gnome_indicator_test.py. A build
 // with CUL_* identity overrides skips the test (see src/identity.rs).
 const UUID: &str = "computer-use-linux@avifenesh.dev";
-const IDENTITY_OVERRIDES: [Option<&str>; 3] = [
+const IDENTITY_OVERRIDES: [Option<&str>; 4] = [
     option_env!("CUL_GNOME_EXTENSION_UUID"),
     option_env!("CUL_DBUS_SERVICE"),
     option_env!("CUL_DBUS_OBJECT_PATH"),
+    option_env!("CUL_CALLER_EXECUTABLE_PREFIX"),
 ];
 const SERVICE: &str = "dev.avifenesh.ComputerUseLinux.WindowControl";
 const OBJECT_PATH: &str = "/dev/avifenesh/ComputerUseLinux/WindowControl";

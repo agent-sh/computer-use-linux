@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The Pi development dependencies move to `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` 1.10.0, so the Pi tests run against the release the issue was reported on.
+### Security
+
+- The GNOME Shell extension now answers its `WindowControl` D-Bus methods only for callers of the same user whose executable file name starts with `computer-use-linux`: the server, the indicator and the npm wrapper's binary. Other programs on the session bus, such as `gdbus` or a script, get `AccessDenied` instead of the window list or window focus, move and resize. The extension reads the caller's executable from `/proc/PID/exe`, and where the bus passes a pidfd it checks that the pid was not reused. This is defense in depth: a process of the same user can still run or copy an allowed binary, and `SECURITY.md` now says the Unix account is the boundary. The doctor's extension probe now calls from the server itself instead of through `gdbus`. `setup_window_targeting` asks for a new login once, since `extension.js` changed. `CUL_CALLER_EXECUTABLE_PREFIX` sets the prefix for a bundle that renames its binaries ([#558](https://github.com/agent-sh/computer-use-linux/issues/558)).
 
 ## [0.7.68] - 2026-12-09
 
