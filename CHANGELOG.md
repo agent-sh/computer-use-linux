@@ -7,26 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.69] - 2026-12-15
+
 ### Fixed
 
 - `press_key` chords on COSMIC through the RemoteDesktop portal hold their modifiers again. COSMIC handles a portal keysym as a tap and releases it at once, so `Ctrl+A` sent Control as a keysym, Control was up before A arrived, and the field got a literal `a`. COSMIC chords now go out as physical keycodes, as on KDE: modifiers held, the key pressed and released, then the modifiers released in reverse. Text from `type_text` keeps the keysym route, and GNOME keeps its keysym modifiers for remapped keys ([#191](https://github.com/agent-sh/computer-use-linux/issues/191)). Thanks to [@justinmeader](https://github.com/justinmeader) ([#556](https://github.com/agent-sh/computer-use-linux/issues/556)).
-- A window `app_id` target now matches a full reverse-DNS id with or without a trailing `.desktop`, in either direction and ignoring case. `get_app_state` and the other window targets found no window for `org.gnome.Calculator` when `list_windows` reported `org.gnome.Calculator.desktop`. An exact match still comes first, an alias that names two applications is still refused, and a dotted id with another prefix never falls back to its last part ([#561](https://github.com/agent-sh/computer-use-linux/issues/561)).
+- A window `app_id` target now matches a full reverse-DNS id with or without a trailing `.desktop`, in either direction and ignoring case. `get_app_state` and the other window targets found no window for `org.gnome.Calculator` when `list_windows` reported `org.gnome.Calculator.desktop`. An exact match still comes first, an alias that names two applications is still refused, and a dotted id with another prefix never matches a window by its last part ([#561](https://github.com/agent-sh/computer-use-linux/issues/561)).
 - `get_app_state` with `include_screenshot: false` no longer asks for a screenshot to verify capture. The status stays `unverified` and `can_capture_screenshots` stays false, but the warning and `recommended_next_step` now say the request skipped capture and that a tree-only task needs no action. To get an image, call `screenshot` or pass `include_screenshot: true` ([#560](https://github.com/agent-sh/computer-use-linux/issues/560)).
+- Pi: with codemode in `"only"` mode, enabling Computer Use tools no longer makes Anthropic drop the thinking blocks that followed. Pi declared the enabled tools to the model until the next prompt, then hid them and removed their declarations from the history it had already sent, so Anthropic reported `prefix_binding_mismatch`. The loader now hides the tools it enables from the start, and its result says to call them from codemode scripts ([#557](https://github.com/agent-sh/computer-use-linux/issues/557)).
 
 ### Added
 
+- `reset_portal_session` closes the RemoteDesktop portal session and deletes its saved grant (the restore token kept with `COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1`), so the next action through the portal opens a new dialog. A session that shares only some monitors no longer needs a server restart to share another one; the refusal now names the tool. `devices` picks `pointer` (default), `keyboard` (the keyboard and keyboard+clipboard sessions) or `all`. The `js` REPL has it as `desktop.resetPortalSession(devices?)` ([#553](https://github.com/agent-sh/computer-use-linux/issues/553)).
 - The readiness block of `get_app_state` and the `doctor` tool reports `last_screenshot_capture`: whether the latest raw capture the server attempted, from any tool, succeeded, its `source`, and `age_seconds`. It is history, not a check made for the report.
-- Pi: with codemode in `"only"` mode, enabling Computer Use tools no longer makes Anthropic drop the thinking blocks that followed. Pi declared the enabled tools to the model until the next prompt, then hid them and removed their declarations from the history it had already sent, so Anthropic reported `prefix_binding_mismatch`. The loader now hides the tools it enables from the start, and its result says to call them from codemode scripts ([#557](https://github.com/agent-sh/computer-use-linux/issues/557)).
 
 ### Changed
 
 - The Pi development dependencies move to `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` 1.10.0, so the Pi tests run against the release the issue was reported on.
+
 ### Security
 
 - The GNOME Shell extension now answers its `WindowControl` D-Bus methods only for callers of the same user whose executable file name starts with `computer-use-linux`: the server, the indicator and the npm wrapper's binary. Other programs on the session bus, such as `gdbus` or a script, get `AccessDenied` instead of the window list or window focus, move and resize. The extension reads the caller's executable from `/proc/PID/exe`, and where the bus passes a pidfd it checks that the pid was not reused. This is defense in depth: a process of the same user can still run or copy an allowed binary, and `SECURITY.md` now says the Unix account is the boundary. The doctor's extension probe now calls from the server itself instead of through `gdbus`. `setup_window_targeting` asks for a new login once, since `extension.js` changed. `CUL_CALLER_EXECUTABLE_PREFIX` sets the prefix for a bundle that renames its binaries ([#558](https://github.com/agent-sh/computer-use-linux/issues/558)).
 - Update every install at once: the npm package, the plugin, `install.sh` and cargo. A binary from 0.7.68 or earlier probes the extension through `gdbus`, so once the new extension is loaded its doctor reports the extension as not working and `can_focus_windows: false`, though its own window calls still work. Its MCP instructions then tell the agent to call `setup_window_targeting`, and that older setup writes its own `extension.js` over the new one without the caller check and asks for a new login. Its `install.sh` does the same. After updating every install, run `setup_window_targeting` once more from the new binary if an older one ran it.
-
-- `reset_portal_session` closes the RemoteDesktop portal session and deletes its saved grant (the restore token kept with `COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1`), so the next action through the portal opens a new dialog. A session that shares only some monitors no longer needs a server restart to share another one; the refusal now names the tool. `devices` picks `pointer` (default), `keyboard` (the keyboard and keyboard+clipboard sessions) or `all`. The `js` REPL has it as `desktop.resetPortalSession(devices?)` ([#553](https://github.com/agent-sh/computer-use-linux/issues/553)).
 
 ## [0.7.68] - 2026-12-09
 
@@ -1367,7 +1369,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.68...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...HEAD
+[0.7.69]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.68...v0.7.69
 [0.7.68]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.67...v0.7.68
 [0.7.67]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.66...v0.7.67
 [0.7.66]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.65...v0.7.66
