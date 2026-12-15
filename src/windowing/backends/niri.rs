@@ -475,7 +475,11 @@ async fn wait_for_screenshot(
         let mut event_deadline = deadline;
         let mut pathless = false;
         loop {
-            match tokio::time::timeout_at(event_deadline, watcher.receiver.recv()).await {
+            // niri 25.08 has an event stream but never sends ScreenshotCaptured.
+            let next_poll = tokio::time::Instant::now() + NIRI_SCREENSHOT_POLL_INTERVAL;
+            match tokio::time::timeout_at(event_deadline.min(next_poll), watcher.receiver.recv())
+                .await
+            {
                 Ok(Some(ScreenshotStreamEvent::Captured(Some(_)))) => {
                     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                     return wait_for_complete_png(path, remaining)
@@ -494,6 +498,11 @@ async fn wait_for_screenshot(
                 Ok(Some(ScreenshotStreamEvent::Failed(_)))
                 | Ok(Some(ScreenshotStreamEvent::Closed))
                 | Ok(None) => break,
+                Err(_) if tokio::time::Instant::now() < event_deadline => {
+                    if let Some(capture) = try_read_png(path).await? {
+                        return Ok(capture);
+                    }
+                }
                 Err(_) => {
                     // A missed event must not strand a complete PNG on the clipboard.
                     let result = wait_for_complete_png(path, Duration::ZERO).await;
@@ -515,16 +524,18 @@ async fn wait_for_screenshot(
     .await
 }
 
+async fn try_read_png(path: &Path) -> Result<Option<WindowCapture>> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_complete_png(&path))
+        .await
+        .context("niri screenshot reader panicked")?
+}
+
 async fn wait_for_complete_png(path: &Path, timeout: Duration) -> Result<WindowCapture> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let path_to_read = path.to_path_buf();
-        let read = tokio::task::spawn_blocking(move || read_complete_png(&path_to_read)).await;
-        match read {
-            Ok(Ok(Some(capture))) => return Ok(capture),
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => return Err(error),
-            Err(error) => return Err(anyhow!("niri screenshot reader panicked: {error}")),
+        if let Some(capture) = try_read_png(path).await? {
+            return Ok(capture);
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -1289,6 +1300,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.png, png);
+    }
+
+    #[tokio::test]
+    async fn silent_event_stream_does_not_delay_a_complete_png_until_timeout() {
+        let temp = TempScreenshotDir::new().unwrap();
+        let path = temp.path();
+        let (shutdown, _peer) = UnixStream::pair().unwrap();
+        let (_sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut watcher = ScreenshotEventWatcher { shutdown, receiver };
+        let png = complete_png(32, 24);
+        let writer = async {
+            tokio::time::sleep(NIRI_SCREENSHOT_POLL_INTERVAL * 2).await;
+            fs::write(&path, &png).unwrap();
+        };
+        let wait = tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_screenshot(&path, Some(&mut watcher), NIRI_SCREENSHOT_TIMEOUT),
+        );
+        let (capture, ()) = tokio::join!(wait, writer);
+        let capture = capture
+            .expect("a complete PNG should not require a ScreenshotCaptured event")
+            .unwrap();
+        assert_eq!(capture.png, png);
     }
 
     #[tokio::test]

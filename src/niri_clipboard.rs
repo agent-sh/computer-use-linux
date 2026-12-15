@@ -234,8 +234,8 @@ pub(crate) fn restore_after_niri_screenshot(
     snapshot: &ClipboardSnapshot,
     screenshot_png: &[u8],
 ) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot locate the clipboard restore helper")?;
-    let mut child = Command::new(exe)
+    // Run this exact build even if an upgrade replaced the binary on disk.
+    let mut child = Command::new("/proc/self/exe")
         .arg(CLIPBOARD_RESTORE_SUBCOMMAND)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
