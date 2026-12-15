@@ -707,19 +707,22 @@ impl ComputerUseLinux {
         // No portal action is in flight while its session is closed.
         let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
         let mut closed = Vec::new();
+        let mut retired = Vec::new();
         if devices.keyboard() {
             let _clipboard_guard = self.kde_clipboard_lock.lock().await;
-            let retired = self.portal_clipboard_session.lock().await.take();
-            if let Some(mut session) = retired {
-                if session.is_valid() {
-                    closed.push(PortalDeviceKind::KeyboardClipboard.label());
-                }
+            let taken = self.portal_clipboard_session.lock().await.take();
+            if let Some(mut session) = taken {
+                let label = PortalDeviceKind::KeyboardClipboard.label();
                 // A session that owns restored clipboard data keeps serving
                 // it until another owner takes over, as a retired paste
-                // session does. It sends no more input.
+                // session does. It sends no more input, but it is not closed.
                 if session.can_keep_alive_as_owner() {
+                    retired.push(label);
                     session.keep_alive_until_replaced();
                 } else {
+                    if session.is_valid() {
+                        closed.push(label);
+                    }
                     session.close().await;
                 }
             }
@@ -765,7 +768,7 @@ impl ComputerUseLinux {
             }
         }
         Json(reset_portal_session_output(
-            devices, closed, forgotten, failures,
+            devices, closed, retired, forgotten, failures,
         ))
     }
 
@@ -5877,6 +5880,10 @@ struct ResetPortalSessionOutput {
     /// Open portal sessions this call closed ("pointer", "keyboard",
     /// "keyboard+clipboard").
     closed_sessions: Vec<&'static str>,
+    /// Sessions that send no more input but stay open until another clipboard
+    /// owner takes over, so the clipboard data they restored is not lost
+    /// ("keyboard+clipboard").
+    retired_sessions: Vec<&'static str>,
     /// Saved grants (restore tokens) this call deleted.
     forgotten_grants: Vec<&'static str>,
     message: String,
@@ -5885,6 +5892,7 @@ struct ResetPortalSessionOutput {
 fn reset_portal_session_output(
     devices: PortalResetDevices,
     closed_sessions: Vec<&'static str>,
+    retired_sessions: Vec<&'static str>,
     forgotten_grants: Vec<&'static str>,
     failures: Vec<String>,
 ) -> ResetPortalSessionOutput {
@@ -5894,7 +5902,10 @@ fn reset_portal_session_output(
         PortalResetDevices::All => "pointer or keyboard",
     };
     let mut message = match (closed_sessions.is_empty(), forgotten_grants.is_empty()) {
-        (true, true) => "No portal session was open and no grant was saved.".to_string(),
+        (true, true) if retired_sessions.is_empty() => {
+            "No portal session was open and no grant was saved.".to_string()
+        }
+        (true, true) => String::new(),
         (false, true) => format!("Closed the {} portal session.", closed_sessions.join(", ")),
         (true, false) => format!("Deleted the saved {} grant.", forgotten_grants.join(", ")),
         (false, false) => format!(
@@ -5903,9 +5914,15 @@ fn reset_portal_session_output(
             forgotten_grants.join(", ")
         ),
     };
+    for label in &retired_sessions {
+        message.push_str(&format!(
+            " The {label} session sends no more input; it stays open only to serve the clipboard it restored, until another clipboard owner takes over."
+        ));
+    }
     message.push_str(&format!(
         " The next {what} action through the portal opens a new portal dialog."
     ));
+    let mut message = message.trim_start().to_string();
     if devices.pointer() {
         message.push_str(" Share every monitor the task needs there.");
     }
@@ -5916,6 +5933,7 @@ fn reset_portal_session_output(
     ResetPortalSessionOutput {
         ok,
         closed_sessions,
+        retired_sessions,
         forgotten_grants,
         message,
     }
@@ -15788,6 +15806,8 @@ mod tests {
             std::fs::write(token(name), format!("{name}-token")).unwrap();
             std::fs::set_permissions(token(name), std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        // Other tests that change the environment hold the same lock.
+        let _serial = SHELL_ENV_TEST_LOCK.lock().await;
         let _state_home = EnvVarGuard::set("XDG_STATE_HOME", root.to_str().unwrap());
         let server = ComputerUseLinux::default();
 
@@ -15795,7 +15815,7 @@ mod tests {
             .reset_portal_session(Parameters(ResetPortalSessionParams::default()))
             .await;
         assert!(output.ok, "{}", output.message);
-        assert!(output.closed_sessions.is_empty());
+        assert!(output.closed_sessions.is_empty() && output.retired_sessions.is_empty());
         assert_eq!(output.forgotten_grants, vec!["pointer"]);
         assert!(!token("pointer").exists());
         assert!(token("keyboard").exists() && token("keyboard-clipboard").exists());
@@ -15844,6 +15864,7 @@ mod tests {
         let output = reset_portal_session_output(
             PortalResetDevices::Pointer,
             vec!["pointer"],
+            Vec::new(),
             vec!["pointer"],
             Vec::new(),
         );
@@ -15856,8 +15877,30 @@ mod tests {
             PortalResetDevices::Keyboard,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             vec!["could not delete the saved keyboard grant: timed out".to_string()],
         );
+        assert!(!failed.ok);
+        let kept = reset_portal_session_output(
+            PortalResetDevices::Keyboard,
+            vec!["keyboard"],
+            vec!["keyboard+clipboard"],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(kept.closed_sessions, vec!["keyboard"]);
+        assert_eq!(kept.retired_sessions, vec!["keyboard+clipboard"]);
+        assert!(kept.message.starts_with("Closed the keyboard portal session. The keyboard+clipboard session sends no more input"));
+        let only_kept = reset_portal_session_output(
+            PortalResetDevices::Keyboard,
+            Vec::new(),
+            vec!["keyboard+clipboard"],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(only_kept
+            .message
+            .starts_with("The keyboard+clipboard session sends no more input"));
         assert!(!failed.ok);
         assert!(failed
             .message
