@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A click, scroll or drag through the uinput pointer at the point of the previous one moves the pointer there again. The kernel drops an absolute event that repeats the axis's last value, so the move sent nothing, and if the physical mouse had moved in between, the button was pressed where the mouse was, with `ok: true`. A move that repeats the device's last position now goes one unit off in its own frame, then to the target. Other moves and drag steps send one frame as before. Thanks to [@SeitoMoyi](https://github.com/SeitoMoyi) ([#569](https://github.com/agent-sh/computer-use-linux/issues/569)).
+
 ## [0.7.69] - 2026-12-15
 
 ### Fixed
