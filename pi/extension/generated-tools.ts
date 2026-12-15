@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.69";
-export const GENERATED_TOOL_CATALOG_HASH = "1de702037e71dcac1b5e9097604ac29756fbbe7a150c80534fff96dc44721927";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "70bb4315de07847cada8179d17980375df43fc6aae9eb3a1b602b1bb77c32e4b";
+export const GENERATED_TOOL_CATALOG_HASH = "6af50cd138b2bf80852702e6cd7369520620dbc50f845dceadb84716a27d80a8";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d4a1693d692a86cd6bba959e1b5c47a40049c603d37756c5456d31a73c8d7a0f";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -152,7 +152,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -465,7 +465,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -749,7 +749,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -1356,7 +1356,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -1635,7 +1635,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -1922,7 +1922,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -2220,7 +2220,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -2750,7 +2750,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -3003,7 +3003,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
@@ -3326,7 +3326,7 @@ export const GENERATED_MCP_TOOLS =
               "type": "null"
             }
           ],
-          "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture.\nOn niri, the screenshot-window fallback shows a desktop notification\nand replaces the clipboard. We restore it only if it still holds the captured PNG."
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
         },
         "screenshot_file_path": {
           "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
