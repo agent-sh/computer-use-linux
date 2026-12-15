@@ -125,6 +125,7 @@ const TOOL_ALIASES: Record<string, string[]> = {
 	move_window: ["position window"],
 	perform_action: ["activate element", "press element", "toggle"],
 	press_key: ["keyboard", "shortcut", "hotkey"],
+	reset_portal_session: ["portal grant", "share monitors", "remote desktop"],
 	resize_window: ["window size"],
 	run_shell: ["shell", "command", "terminal"],
 	screenshot: ["image", "screen capture"],

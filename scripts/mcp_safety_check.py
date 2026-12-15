@@ -23,6 +23,7 @@ EXPECTED_TOOLS = {
     "doctor",
     "setup_accessibility",
     "setup_window_targeting",
+    "reset_portal_session",
     "list_apps",
     "get_app_state",
     "get_tree_page",
@@ -157,6 +158,7 @@ NON_DESTRUCTIVE_MUTATING_TOOLS = EXPECTED_TOOLS - READ_ONLY_TOOLS - DESTRUCTIVE_
 IDEMPOTENT_TOOLS = READ_ONLY_TOOLS | {
     "setup_accessibility",
     "setup_window_targeting",
+    "reset_portal_session",
     "activate_window",
     "move_window",
     "resize_window",
@@ -167,6 +169,7 @@ OPEN_WORLD_TOOLS = (EXPECTED_TOOLS | REPL_TOOLS | {SHELL_TOOL, COMPLETION_TOOL})
     "doctor",
     "setup_accessibility",
     "setup_window_targeting",
+    "reset_portal_session",
     "js_reset",
 }
 

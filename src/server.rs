@@ -16,7 +16,8 @@ use crate::remote_desktop::{
     click as portal_click, drag as portal_drag, fold_crlf, keysyms_for_text, press_key_chord,
     press_keycode_chord, scroll as portal_scroll, start_portal_keyboard_session,
     start_portal_pointer_session, type_text_with_keysyms, InputOperationGuard, PointerButton,
-    PortalKey, PortalKeyboardSession, PortalPointerSession, PortalRefusal, ScrollDirection,
+    PortalDeviceKind, PortalKey, PortalKeyboardSession, PortalPointerSession, PortalRefusal,
+    ScrollDirection,
 };
 use crate::screenshot::{
     capture_screenshot_raw, prepare_screenshot_payload, RawScreenshotCapture, ScreenshotCapture,
@@ -547,6 +548,10 @@ impl ComputerUseLinux {
             "doctor" => json_to_call_result(self.doctor().await),
             "setup_accessibility" => json_to_call_result(self.setup_accessibility().await),
             "setup_window_targeting" => json_to_call_result(self.setup_window_targeting().await),
+            "reset_portal_session" => match parse_args::<ResetPortalSessionParams>(name, args) {
+                Ok(p) => json_to_call_result(self.reset_portal_session(Parameters(p)).await),
+                Err(err) => err,
+            },
             "list_apps" => json_to_call_result(self.list_apps().await),
             "list_windows" => json_to_call_result(self.list_windows().await),
             "focused_window" => json_to_call_result(self.focused_window().await),
@@ -682,6 +687,86 @@ impl ComputerUseLinux {
         let report = setup_window_targeting_report().await;
         self.diagnostics.invalidate();
         Json(report)
+    }
+
+    #[tool(
+        name = "reset_portal_session",
+        description = "Close this server's RemoteDesktop portal session and delete its saved grant, so the next action through the portal opens a new portal dialog. Use it when a pointer action is refused because the session shares only some monitors: after the reset, share every monitor the task needs in the new dialog. devices picks what to reset: \"pointer\" (default; the pointer session is the only one that selects monitors), \"keyboard\" (the keyboard and keyboard+clipboard sessions), or \"all\". The saved grant is the restore token kept with COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1. Sends no input and does not restart the server.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reset_portal_session(
+        &self,
+        Parameters(params): Parameters<ResetPortalSessionParams>,
+    ) -> Json<ResetPortalSessionOutput> {
+        let devices = params.devices.unwrap_or_default();
+        // No portal action is in flight while its session is closed.
+        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let mut closed = Vec::new();
+        if devices.keyboard() {
+            let _clipboard_guard = self.kde_clipboard_lock.lock().await;
+            let retired = self.portal_clipboard_session.lock().await.take();
+            if let Some(mut session) = retired {
+                if session.is_valid() {
+                    closed.push(PortalDeviceKind::KeyboardClipboard.label());
+                }
+                // A session that owns restored clipboard data keeps serving
+                // it until another owner takes over, as a retired paste
+                // session does. It sends no more input.
+                if session.can_keep_alive_as_owner() {
+                    session.keep_alive_until_replaced();
+                } else {
+                    session.close().await;
+                }
+            }
+        }
+        // No session is starting while it is reset.
+        let _init_guard = self.portal_session_init_lock.lock().await;
+        if devices.pointer() {
+            let cached = self
+                .portal_pointer_session
+                .lock()
+                .ok()
+                .and_then(|mut cached| cached.take());
+            if let Some(session) = cached {
+                if session.is_valid() {
+                    closed.push(PortalDeviceKind::Pointer.label());
+                }
+                session.invalidate_and_close();
+            }
+        }
+        if devices.keyboard() {
+            let cached = self
+                .portal_keyboard_session
+                .lock()
+                .ok()
+                .and_then(|mut cached| cached.take());
+            if let Some(session) = cached {
+                if session.is_valid() {
+                    closed.push(PortalDeviceKind::Keyboard.label());
+                }
+                session.invalidate_and_close();
+            }
+        }
+        let mut forgotten = Vec::new();
+        let mut failures = Vec::new();
+        for kind in devices.kinds() {
+            match crate::remote_desktop::forget_restore_token(*kind).await {
+                Ok(true) => forgotten.push(kind.label()),
+                Ok(false) => {}
+                Err(error) => failures.push(format!(
+                    "could not delete the saved {} grant: {error}",
+                    kind.label()
+                )),
+            }
+        }
+        Json(reset_portal_session_output(
+            devices, closed, forgotten, failures,
+        ))
     }
 
     #[tool(
@@ -4529,7 +4614,7 @@ impl ComputerUseLinux {
 
     #[tool(
         name = "js",
-        description = "Run JavaScript in a persistent desktop REPL worker (opt-in on stdio via COMPUTER_USE_LINUX_ENABLE_REPL=1 or COMPUTER_USE_LINUX_REPL_ONLY=1; disabled over HTTP). Executes multi-step workflows, AT-SPI tree filtering, waitFor loops, form filling, and post-action verification in a single turn. Not a sandbox: enabling it lets the model run code as the server user, the same trust as run_shell. The Node.js worker starts with an empty environment, string code generation refused, and Node's permission flag when available; these are defence in depth, not a security boundary. Supports top-level await, return, console.log, sleep(ms), viewImage(shot), persistent bindings across turns, and the `desktop` (alias `cua`) handle DSL: `const win = await desktop.window(titleOrApp)` returns a WindowHandle with `win.focus()`, `win.state()`, `win.summary()`, `win.find(matcher)` (returns ElementHandle with `.click()`, `.doubleClick()`, `.rightClick()`, `.setValue(v)`, `.type(t)`, `.press(k)`), `win.findAll(matcher)`, `win.waitFor(matcher)`, `win.click(targetOrX, y?)` (explicit x/y default to relative=true window coordinates; divide image pixels by shot.scale if scaled), `win.clickAll(targets, opts?)`, `win.fillForm(fields)`, `win.type(text)`, `win.press(key)`, `win.hotkey(['Ctrl','L'])`, `win.scroll(dir, pages)` (x/y also default to relative=true), `win.drag(x1,y1,x2,y2)` (full-capture coordinates), `win.screenshot()`. Top-level `desktop.getState()`, `desktop.windows()`, `desktop.focused()`, `desktop.setupAccessibility()`, `desktop.setupWindowTargeting()`, `desktop.click(x, y)` (full-capture coordinates), `desktop.doubleClick(...)`, `desktop.rightClick(...)`, `desktop.hotkey(...)`, `desktop.screenshot()`, `desktop.help()`, and `desktop.clearImages()` are also available. Captured screenshots (up to the last 2) return natively as MCP image blocks.",
+        description = "Run JavaScript in a persistent desktop REPL worker (opt-in on stdio via COMPUTER_USE_LINUX_ENABLE_REPL=1 or COMPUTER_USE_LINUX_REPL_ONLY=1; disabled over HTTP). Executes multi-step workflows, AT-SPI tree filtering, waitFor loops, form filling, and post-action verification in a single turn. Not a sandbox: enabling it lets the model run code as the server user, the same trust as run_shell. The Node.js worker starts with an empty environment, string code generation refused, and Node's permission flag when available; these are defence in depth, not a security boundary. Supports top-level await, return, console.log, sleep(ms), viewImage(shot), persistent bindings across turns, and the `desktop` (alias `cua`) handle DSL: `const win = await desktop.window(titleOrApp)` returns a WindowHandle with `win.focus()`, `win.state()`, `win.summary()`, `win.find(matcher)` (returns ElementHandle with `.click()`, `.doubleClick()`, `.rightClick()`, `.setValue(v)`, `.type(t)`, `.press(k)`), `win.findAll(matcher)`, `win.waitFor(matcher)`, `win.click(targetOrX, y?)` (explicit x/y default to relative=true window coordinates; divide image pixels by shot.scale if scaled), `win.clickAll(targets, opts?)`, `win.fillForm(fields)`, `win.type(text)`, `win.press(key)`, `win.hotkey(['Ctrl','L'])`, `win.scroll(dir, pages)` (x/y also default to relative=true), `win.drag(x1,y1,x2,y2)` (full-capture coordinates), `win.screenshot()`. Top-level `desktop.getState()`, `desktop.windows()`, `desktop.focused()`, `desktop.setupAccessibility()`, `desktop.setupWindowTargeting()`, `desktop.resetPortalSession(devices?)`, `desktop.click(x, y)` (full-capture coordinates), `desktop.doubleClick(...)`, `desktop.rightClick(...)`, `desktop.hotkey(...)`, `desktop.screenshot()`, `desktop.help()`, and `desktop.clearImages()` are also available. Captured screenshots (up to the last 2) return natively as MCP image blocks.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5738,6 +5823,102 @@ fn app_state_result(
     screenshot: Option<ScreenshotCapture>,
 ) -> Result<CallToolResult, ErrorData> {
     structured_tool_result(output, screenshot)
+}
+
+/// Which RemoteDesktop portal sessions reset_portal_session closes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum PortalResetDevices {
+    /// The pointer session, the only one that selects monitors.
+    #[default]
+    Pointer,
+    /// The keyboard and keyboard+clipboard sessions.
+    Keyboard,
+    /// Pointer, keyboard and keyboard+clipboard.
+    All,
+}
+
+impl PortalResetDevices {
+    fn pointer(self) -> bool {
+        matches!(self, Self::Pointer | Self::All)
+    }
+
+    fn keyboard(self) -> bool {
+        matches!(self, Self::Keyboard | Self::All)
+    }
+
+    /// The saved grants this reset deletes.
+    fn kinds(self) -> &'static [PortalDeviceKind] {
+        match self {
+            Self::Pointer => &[PortalDeviceKind::Pointer],
+            Self::Keyboard => &[
+                PortalDeviceKind::Keyboard,
+                PortalDeviceKind::KeyboardClipboard,
+            ],
+            Self::All => &[
+                PortalDeviceKind::Pointer,
+                PortalDeviceKind::Keyboard,
+                PortalDeviceKind::KeyboardClipboard,
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+struct ResetPortalSessionParams {
+    /// "pointer" (default), "keyboard" or "all".
+    #[serde(default)]
+    devices: Option<PortalResetDevices>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct ResetPortalSessionOutput {
+    ok: bool,
+    /// Open portal sessions this call closed ("pointer", "keyboard",
+    /// "keyboard+clipboard").
+    closed_sessions: Vec<&'static str>,
+    /// Saved grants (restore tokens) this call deleted.
+    forgotten_grants: Vec<&'static str>,
+    message: String,
+}
+
+fn reset_portal_session_output(
+    devices: PortalResetDevices,
+    closed_sessions: Vec<&'static str>,
+    forgotten_grants: Vec<&'static str>,
+    failures: Vec<String>,
+) -> ResetPortalSessionOutput {
+    let what = match devices {
+        PortalResetDevices::Pointer => "pointer",
+        PortalResetDevices::Keyboard => "keyboard",
+        PortalResetDevices::All => "pointer or keyboard",
+    };
+    let mut message = match (closed_sessions.is_empty(), forgotten_grants.is_empty()) {
+        (true, true) => "No portal session was open and no grant was saved.".to_string(),
+        (false, true) => format!("Closed the {} portal session.", closed_sessions.join(", ")),
+        (true, false) => format!("Deleted the saved {} grant.", forgotten_grants.join(", ")),
+        (false, false) => format!(
+            "Closed the {} portal session and deleted the saved {} grant.",
+            closed_sessions.join(", "),
+            forgotten_grants.join(", ")
+        ),
+    };
+    message.push_str(&format!(
+        " The next {what} action through the portal opens a new portal dialog."
+    ));
+    if devices.pointer() {
+        message.push_str(" Share every monitor the task needs there.");
+    }
+    let ok = failures.is_empty();
+    for failure in failures {
+        message.push_str(&format!(" Error: {failure}."));
+    }
+    ResetPortalSessionOutput {
+        ok,
+        closed_sessions,
+        forgotten_grants,
+        message,
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -7169,11 +7350,6 @@ impl ComputerUseLinux {
             self.clear_portal_pointer_session(session);
         } else if !session.shares_every_monitor() {
             output.message.push_str(PORTAL_PARTIAL_SHARE_NOTE);
-            if std::env::var(crate::remote_desktop::PERSIST_REMOTE_DESKTOP_ENV).as_deref()
-                == Ok("1")
-            {
-                output.message.push_str(PORTAL_PERSISTED_SHARE_NOTE);
-            }
         }
         output
     }
@@ -13678,8 +13854,7 @@ fn checked_portal_scroll_target(
     }
 }
 
-const PORTAL_PARTIAL_SHARE_NOTE: &str = " This portal session shares only some monitors; to act on another monitor, restart the server and share that monitor in the portal dialog.";
-const PORTAL_PERSISTED_SHARE_NOTE: &str = " The grant is persisted, so delete remote-desktop-pointer.token in the computer-use-linux state directory before the restart, or the restart restores the same monitors.";
+const PORTAL_PARTIAL_SHARE_NOTE: &str = " This portal session shares only some monitors; to act on another monitor, call reset_portal_session, then share that monitor in the portal dialog the next pointer action opens.";
 
 fn portal_coordinate_error(action: &str, received: Option<serde_json::Value>) -> ActionOutput {
     ActionOutput {
@@ -15594,6 +15769,106 @@ mod tests {
     use crate::atspi_tree::{AccessibilityAction, Bounds};
     use crate::windows::{WindowBounds, GNOME_SHELL_EXTENSION_BACKEND, NIRI_BACKEND};
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn reset_portal_session_deletes_only_the_chosen_saved_grants() {
+        let root = std::env::temp_dir().join(format!(
+            "cul-reset-portal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let state = root.join("computer-use-linux");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let token = |name: &str| state.join(format!("remote-desktop-{name}.token"));
+        for name in ["pointer", "keyboard", "keyboard-clipboard"] {
+            std::fs::write(token(name), format!("{name}-token")).unwrap();
+            std::fs::set_permissions(token(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let _state_home = EnvVarGuard::set("XDG_STATE_HOME", root.to_str().unwrap());
+        let server = ComputerUseLinux::default();
+
+        let Json(output) = server
+            .reset_portal_session(Parameters(ResetPortalSessionParams::default()))
+            .await;
+        assert!(output.ok, "{}", output.message);
+        assert!(output.closed_sessions.is_empty());
+        assert_eq!(output.forgotten_grants, vec!["pointer"]);
+        assert!(!token("pointer").exists());
+        assert!(token("keyboard").exists() && token("keyboard-clipboard").exists());
+
+        let Json(output) = server
+            .reset_portal_session(Parameters(ResetPortalSessionParams {
+                devices: Some(PortalResetDevices::Keyboard),
+            }))
+            .await;
+        assert!(output.ok, "{}", output.message);
+        assert_eq!(
+            output.forgotten_grants,
+            vec!["keyboard", "keyboard+clipboard"]
+        );
+        assert!(!token("keyboard").exists() && !token("keyboard-clipboard").exists());
+
+        // Idempotent: nothing left to close or forget.
+        let Json(output) = server
+            .reset_portal_session(Parameters(ResetPortalSessionParams {
+                devices: Some(PortalResetDevices::All),
+            }))
+            .await;
+        assert!(output.ok);
+        assert!(output.forgotten_grants.is_empty());
+        assert!(output
+            .message
+            .starts_with("No portal session was open and no grant was saved."));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn reset_portal_session_schema_defaults_to_the_pointer() {
+        let params: ResetPortalSessionParams =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(
+            params.devices.unwrap_or_default(),
+            PortalResetDevices::Pointer
+        );
+        let params: ResetPortalSessionParams =
+            serde_json::from_value(serde_json::json!({"devices": "all"})).unwrap();
+        assert_eq!(params.devices, Some(PortalResetDevices::All));
+        assert!(serde_json::from_value::<ResetPortalSessionParams>(
+            serde_json::json!({"devices": "mouse"})
+        )
+        .is_err());
+        let output = reset_portal_session_output(
+            PortalResetDevices::Pointer,
+            vec!["pointer"],
+            vec!["pointer"],
+            Vec::new(),
+        );
+        assert!(output.ok);
+        assert_eq!(
+            output.message,
+            "Closed the pointer portal session and deleted the saved pointer grant. The next pointer action through the portal opens a new portal dialog. Share every monitor the task needs there."
+        );
+        let failed = reset_portal_session_output(
+            PortalResetDevices::Keyboard,
+            Vec::new(),
+            Vec::new(),
+            vec!["could not delete the saved keyboard grant: timed out".to_string()],
+        );
+        assert!(!failed.ok);
+        assert!(failed
+            .message
+            .ends_with("Error: could not delete the saved keyboard grant: timed out."));
+    }
+
+    #[test]
+    fn a_partial_share_refusal_names_reset_portal_session() {
+        assert!(PORTAL_PARTIAL_SHARE_NOTE.contains("call reset_portal_session"));
+        assert!(!PORTAL_PARTIAL_SHARE_NOTE.contains("restart"));
+    }
 
     #[test]
     fn mcp_server_version_matches_cargo() {
