@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.68";
-export const GENERATED_TOOL_CATALOG_HASH = "359612f8ab569d8777059de4aa7f354d0ddc5118d3cfb89655db268cc69f06e9";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "dc5bf7dc691ea6a717ec67b770cf3c85842b469e4d63f8f15dc57b7d22045015";
+export const GENERATED_TOOL_CATALOG_HASH = "5002ddb8dd4e13656d15b7413aa919fcc0fa95faf7ea7f97fda1d9cb24e9990b";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "a66bf0405e13017f16198cbd51d972928a361ab830f809ef54b7512b3c849912";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -872,7 +872,7 @@ export const GENERATED_MCP_TOOLS =
       "properties": {
         "app_id": {
           "default": null,
-          "description": "Application id. Also scopes the accessibility tree when it matches an\nAT-SPI root.",
+          "description": "Application id from list_windows, ignoring ASCII case. A trailing\n.desktop is optional (org.gnome.Calculator matches\norg.gnome.Calculator.desktop), and a name without dots matches the last\npart (Calculator). Also scopes the accessibility tree when it matches\nan AT-SPI root.",
           "type": [
             "string",
             "null"
