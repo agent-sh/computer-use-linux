@@ -3737,9 +3737,14 @@ impl ComputerUseLinux {
                         }
                     };
                     // KDE keeps physical keycodes: its keysym path is untested
-                    // here, and #191 was reported against mutter.
+                    // here, and #191 was reported against mutter. COSMIC does
+                    // too: it handles a portal keysym as a tap, pressed and
+                    // released at once, so a keysym modifier is up before the
+                    // key arrives (#556).
                     let (modifiers, key) = portal_key_chord(&params.key)
-                        .filter(|_| !self.is_kde_wayland_session())
+                        .filter(|_| {
+                            !self.is_kde_wayland_session() && !self.is_cosmic_wayland_session()
+                        })
                         .unwrap_or_else(|| {
                             let modifiers = chord_modifiers
                                 .iter()
