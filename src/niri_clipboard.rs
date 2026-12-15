@@ -29,6 +29,11 @@ pub(crate) const CLIPBOARD_RESTORE_SUBCOMMAND: &str = "__niri-clipboard-restore"
 
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 const CLIPBOARD_RESTORE_TIMEOUT: Duration = Duration::from_secs(6);
+/// niri sets the selection on its main loop when it takes the screenshot
+/// buffer, while a worker thread writes the PNG file. The file can therefore
+/// be complete before the selection is set. Wait this long for the PNG to
+/// appear on the clipboard before giving up on the restore.
+const NIRI_SELECTION_WAIT: Duration = Duration::from_millis(500);
 const MAX_CLIPBOARD_MIME_TYPES: usize = 64;
 const MAX_CLIPBOARD_MIME_BYTES: usize = 1024;
 const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
@@ -160,6 +165,20 @@ impl ClipboardSession {
         })
     }
 
+    /// Dispatch Wayland events until a new selection arrives. A device that
+    /// finished counts as a change, so the next check refuses to restore.
+    fn wait_for_selection_change(&mut self, until: Instant) -> Result<bool> {
+        let generation = self.state.selection_generation;
+        let changed = dispatch_until(&mut self.queue, &mut self.state, until, |state| {
+            state.finished || state.selection_generation != generation
+        })
+        .context("failed to wait for the clipboard to change")?;
+        if changed {
+            self.generation = self.state.selection_generation;
+        }
+        Ok(changed)
+    }
+
     fn selection_unchanged(&mut self, deadline: Instant) -> Result<bool> {
         let qh = self.queue.handle();
         roundtrip(&self.conn, &mut self.queue, &mut self.state, &qh, deadline)
@@ -228,12 +247,95 @@ fn should_restore(
     unchanged()
 }
 
+/// What the restore helper could observe of the clipboard selection.
+trait SelectionWatch {
+    /// Whether the current selection is exactly the expected PNG and has not
+    /// changed since it was read.
+    fn holds_expected_png(&mut self, expected: [u8; 32]) -> Result<bool>;
+    /// Wait until the selection changes. False when `until` passes first.
+    fn wait_for_change(&mut self, until: Instant) -> Result<bool>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreDecision {
+    Restore,
+    /// Another selection replaced the one niri was expected to set.
+    Superseded,
+    /// The PNG never appeared on the clipboard within the wait.
+    NotSeen,
+}
+
+/// niri may set the selection after the PNG file is complete. When the first
+/// check does not find the PNG, wait for the next selection: restore only if
+/// it is the PNG, and leave any other new selection alone.
+fn decide_restore(
+    watch: &mut impl SelectionWatch,
+    expected: [u8; 32],
+    until: Instant,
+) -> Result<RestoreDecision> {
+    if watch.holds_expected_png(expected)? {
+        return Ok(RestoreDecision::Restore);
+    }
+    if !watch.wait_for_change(until)? {
+        return Ok(RestoreDecision::NotSeen);
+    }
+    Ok(if watch.holds_expected_png(expected)? {
+        RestoreDecision::Restore
+    } else {
+        RestoreDecision::Superseded
+    })
+}
+
+struct LiveSelection<'a> {
+    session: &'a mut ClipboardSession,
+    deadline: Instant,
+}
+
+impl SelectionWatch for LiveSelection<'_> {
+    fn holds_expected_png(&mut self, expected: [u8; 32]) -> Result<bool> {
+        let current = self.session.read_selection(self.deadline, true);
+        should_restore(expected, current, || {
+            self.session.selection_unchanged(self.deadline)
+        })
+    }
+
+    fn wait_for_change(&mut self, until: Instant) -> Result<bool> {
+        self.session
+            .wait_for_selection_change(until.min(self.deadline))
+    }
+}
+
+const SKIPPED_SUPERSEDED: &str = "skipped superseded";
+const SKIPPED_NOT_SEEN: &str = "skipped not-seen";
+
+/// How the previous clipboard fared after niri's screenshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClipboardRestore {
+    Restored,
+    /// The saved clipboard was not restored. The text says why.
+    Skipped(String),
+}
+
+fn restore_outcome(reply: &str) -> Option<ClipboardRestore> {
+    match reply {
+        "ready" => Some(ClipboardRestore::Restored),
+        SKIPPED_SUPERSEDED => Some(ClipboardRestore::Skipped(
+            "The previous clipboard was not restored: the clipboard changed to something other than the screenshot after niri's screenshot-window ran.".to_string(),
+        )),
+        SKIPPED_NOT_SEEN => Some(ClipboardRestore::Skipped(format!(
+            "The previous clipboard was not restored: niri did not put the screenshot on the clipboard within {} ms after writing it, so the clipboard may still change to the screenshot.",
+            NIRI_SELECTION_WAIT.as_millis()
+        ))),
+        _ => None,
+    }
+}
+
 /// The helper checks the selection after receiving the snapshot, immediately
 /// before publishing it on the same Wayland connection.
 pub(crate) fn restore_after_niri_screenshot(
     snapshot: &ClipboardSnapshot,
     screenshot_png: &[u8],
-) -> Result<()> {
+) -> Result<ClipboardRestore> {
     // Run this exact build even if an upgrade replaced the binary on disk.
     let mut child = Command::new("/proc/self/exe")
         .arg(CLIPBOARD_RESTORE_SUBCOMMAND)
@@ -283,18 +385,18 @@ pub(crate) fn restore_after_niri_screenshot(
             );
         }
     };
-    if !matches!(response.trim(), "ready" | "skipped") {
+    let Some(outcome) = restore_outcome(response.trim()) else {
         let _ = child.kill();
         let _ = child.wait();
         bail!("the clipboard restore helper failed: {}", response.trim());
-    }
+    };
     std::thread::Builder::new()
         .name("niri-clipboard-helper-reaper".to_string())
         .spawn(move || {
             let _ = child.wait();
         })
         .context("failed to start the clipboard restore helper reaper")?;
-    Ok(())
+    Ok(outcome)
 }
 
 fn child_stdout(child: &mut Child) -> Result<std::process::ChildStdout> {
@@ -316,11 +418,22 @@ pub(crate) fn run_restore_helper() -> Result<()> {
 
     let deadline = Instant::now() + CLIPBOARD_TIMEOUT;
     let mut session = ClipboardSession::open(deadline)?;
-    if !should_restore(expected, session.read_selection(deadline, true), || {
-        session.selection_unchanged(deadline)
-    })? {
+    let until = Instant::now() + NIRI_SELECTION_WAIT;
+    let skipped = match decide_restore(
+        &mut LiveSelection {
+            session: &mut session,
+            deadline,
+        },
+        expected,
+        until,
+    )? {
+        RestoreDecision::Restore => None,
+        RestoreDecision::Superseded => Some(SKIPPED_SUPERSEDED),
+        RestoreDecision::NotSeen => Some(SKIPPED_NOT_SEEN),
+    };
+    if let Some(reply) = skipped {
         let mut stdout = std::io::stdout().lock();
-        stdout.write_all(b"skipped\n")?;
+        writeln!(stdout, "{reply}")?;
         stdout.flush()?;
         return Ok(());
     }
@@ -510,15 +623,31 @@ fn roundtrip(
 ) -> Result<()> {
     state.sync_done = false;
     conn.display().sync(qh, ());
+    anyhow::ensure!(
+        dispatch_until(queue, state, deadline, |state| state.sync_done)?,
+        "Wayland roundtrip timed out"
+    );
+    Ok(())
+}
+
+/// Dispatch events until `done` holds. False when `deadline` passes first.
+fn dispatch_until(
+    queue: &mut wayland_client::EventQueue<ClipboardState>,
+    state: &mut ClipboardState,
+    deadline: Instant,
+    done: impl Fn(&ClipboardState) -> bool,
+) -> Result<bool> {
     queue.flush().context("Wayland flush failed")?;
-    while !state.sync_done {
+    loop {
         queue
             .dispatch_pending(state)
             .context("Wayland dispatch failed")?;
-        if state.sync_done {
-            break;
+        if done(state) {
+            return Ok(true);
         }
-        anyhow::ensure!(Instant::now() < deadline, "Wayland roundtrip timed out");
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
         if let Some(guard) = queue.prepare_read() {
             let mut fd = libc::pollfd {
                 fd: guard.connection_fd().as_raw_fd(),
@@ -526,10 +655,12 @@ fn roundtrip(
                 revents: 0,
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let millis = remaining.as_millis().min(i32::MAX as u128) as i32;
+            let millis = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
             // SAFETY: fd describes one live Wayland connection for this call.
             let ready = unsafe { libc::poll(&mut fd, 1, millis) };
-            anyhow::ensure!(ready != 0, "Wayland roundtrip timed out");
+            if ready == 0 {
+                continue;
+            }
             if ready < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -548,7 +679,6 @@ fn roundtrip(
             }
         }
     }
-    Ok(())
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for ClipboardState {
@@ -792,6 +922,101 @@ mod tests {
         assert!(should_restore(expected, Err(anyhow!("read failed")), || panic!()).is_err());
         let current = snapshot(&[("image/png", b"png")]);
         assert!(should_restore(expected, Ok(current), || bail!("roundtrip failed")).is_err());
+    }
+
+    /// A data-control selection that holds `initial` until `switch_at`, then
+    /// `next`. Waiting dispatches nothing but the clock, like a quiet
+    /// Wayland connection.
+    struct FakeSelection {
+        expected: [u8; 32],
+        initial: ClipboardSnapshot,
+        next: Option<(Instant, ClipboardSnapshot)>,
+        changed: bool,
+    }
+
+    impl FakeSelection {
+        fn current(&self) -> &ClipboardSnapshot {
+            match &self.next {
+                Some((_, next)) if self.changed => next,
+                _ => &self.initial,
+            }
+        }
+    }
+
+    impl SelectionWatch for FakeSelection {
+        fn holds_expected_png(&mut self, expected: [u8; 32]) -> Result<bool> {
+            assert_eq!(expected, self.expected);
+            should_restore(expected, Ok(self.current().clone()), || Ok(true))
+        }
+
+        fn wait_for_change(&mut self, until: Instant) -> Result<bool> {
+            match &self.next {
+                Some((at, _)) if !self.changed && *at < until => {
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    self.changed = true;
+                    Ok(true)
+                }
+                _ => {
+                    std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    fn fake(delay: Duration, next: &[(&str, &[u8])]) -> FakeSelection {
+        FakeSelection {
+            expected: png_digest(b"png"),
+            initial: snapshot(&[("text/plain", b"user's copy")]),
+            next: Some((Instant::now() + delay, snapshot(next))),
+            changed: false,
+        }
+    }
+
+    #[test]
+    fn restore_waits_for_niri_to_set_the_png_after_the_file_is_complete() {
+        let mut selection = fake(Duration::from_millis(40), &[("image/png", b"png")]);
+        let until = Instant::now() + NIRI_SELECTION_WAIT;
+        assert_eq!(
+            decide_restore(&mut selection, png_digest(b"png"), until).unwrap(),
+            RestoreDecision::Restore
+        );
+        assert!(Instant::now() < until);
+    }
+
+    #[test]
+    fn restore_skips_a_different_new_selection_and_a_png_that_never_appears() {
+        let until = Instant::now() + NIRI_SELECTION_WAIT;
+        let mut other = fake(Duration::from_millis(20), &[("text/plain", b"newer")]);
+        assert_eq!(
+            decide_restore(&mut other, png_digest(b"png"), until).unwrap(),
+            RestoreDecision::Superseded
+        );
+        let mut wrong_png = fake(Duration::from_millis(20), &[("image/png", b"other")]);
+        assert_eq!(
+            decide_restore(&mut wrong_png, png_digest(b"png"), until).unwrap(),
+            RestoreDecision::Superseded
+        );
+        let mut late = fake(Duration::from_secs(5), &[("image/png", b"png")]);
+        let short = Instant::now() + Duration::from_millis(30);
+        assert_eq!(
+            decide_restore(&mut late, png_digest(b"png"), short).unwrap(),
+            RestoreDecision::NotSeen
+        );
+        assert!(!late.changed);
+    }
+
+    #[test]
+    fn a_skipped_restore_is_reported_not_claimed_as_restored() {
+        assert_eq!(restore_outcome("ready"), Some(ClipboardRestore::Restored));
+        for reply in [SKIPPED_SUPERSEDED, SKIPPED_NOT_SEEN] {
+            let Some(ClipboardRestore::Skipped(note)) = restore_outcome(reply) else {
+                panic!("{reply} must be reported as skipped");
+            };
+            assert!(note.contains("not restored"), "{note}");
+        }
+        assert_eq!(restore_outcome("skipped"), None);
+        assert_eq!(restore_outcome("error: boom"), None);
     }
 
     #[test]

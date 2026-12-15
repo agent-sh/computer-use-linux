@@ -122,6 +122,8 @@ pub struct WindowCapture {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Set when the clipboard saved before the capture was not restored.
+    pub clipboard_note: Option<String>,
 }
 
 /// niri 26.04 omits tiled window positions. Upstream main (b6fc9d9, c858d6a)
@@ -159,16 +161,19 @@ pub async fn capture_window(window: &WindowInfo) -> Result<WindowCapture> {
 /// cannot identify the selection, so never restore blindly on error or drop.
 async fn capture_and_restore(
     capture: impl std::future::Future<Output = Result<WindowCapture>> + Send + 'static,
-    restore: impl FnOnce(&[u8]) -> Result<()> + Send + 'static,
+    restore: impl FnOnce(&[u8]) -> Result<niri_clipboard::ClipboardRestore> + Send + 'static,
 ) -> Result<WindowCapture> {
     tokio::spawn(async move {
-        let capture = capture.await.context(
+        let mut capture = capture.await.context(
             "could not verify a complete niri capture; the clipboard may still contain the screenshot",
         )?;
         tokio::task::spawn_blocking(move || {
-            restore(&capture.png).context(
+            let outcome = restore(&capture.png).context(
                 "niri captured the window but the previous clipboard could not be restored",
             )?;
+            if let niri_clipboard::ClipboardRestore::Skipped(note) = outcome {
+                capture.clipboard_note = Some(note);
+            }
             Ok(capture)
         })
         .await
@@ -611,6 +616,7 @@ fn read_complete_png(path: &Path) -> Result<Option<WindowCapture>> {
         png: bytes,
         width,
         height,
+        clipboard_note: None,
     }))
 }
 
@@ -1337,7 +1343,7 @@ mod tests {
             },
             move |png| {
                 restored.send(png.to_vec()).unwrap();
-                Ok(())
+                Ok(niri_clipboard::ClipboardRestore::Restored)
             },
         ));
         dispatched.await.unwrap();
@@ -1349,9 +1355,35 @@ mod tests {
                 png: png.clone(),
                 width: 32,
                 height: 24,
+                clipboard_note: None,
             }))
             .unwrap();
         assert_eq!(result.await.unwrap(), png);
+    }
+
+    #[tokio::test]
+    async fn a_skipped_clipboard_restore_is_reported_with_the_capture() {
+        let png = complete_png(8, 8);
+        let capture_png = png.clone();
+        let capture = capture_and_restore(
+            async move {
+                Ok(WindowCapture {
+                    png: capture_png,
+                    width: 8,
+                    height: 8,
+                    clipboard_note: None,
+                })
+            },
+            |_| {
+                Ok(niri_clipboard::ClipboardRestore::Skipped(
+                    "not restored".to_string(),
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(capture.png, png);
+        assert_eq!(capture.clipboard_note.as_deref(), Some("not restored"));
     }
 
     #[tokio::test]

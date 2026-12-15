@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. When no screenshot backend is forced, the `screenshot` tool and `screenshot_after="window"` capture the window by id through niri's `screenshot-window` action. That action also shows a desktop notification and replaces the clipboard, so the server saves the clipboard first and restores it when it still holds the captured PNG. Read-only `get_app_state` keeps refusing without bounds. Thanks to [@codelllc09](https://github.com/codelllc09) ([#559](https://github.com/agent-sh/computer-use-linux/pull/559)).
+- The niri clipboard restore no longer loses the previous clipboard when niri puts the screenshot on the clipboard after writing the PNG file. niri sets the selection on its main loop while a worker writes the file, so the server could see the complete file first. The restore helper checked the selection once, found the old one, and skipped; niri then set the PNG and nothing restored the clipboard. The helper now waits up to 500 ms for the next selection, restores it if it is the captured PNG, and leaves any other new selection alone. When the restore is skipped, the `screenshot` result carries a `clipboard_note` and a post-action screenshot adds the same text to `notes` (follow-up to [#559](https://github.com/agent-sh/computer-use-linux/pull/559)).
 
 ## [0.7.70] - 2026-12-15
 

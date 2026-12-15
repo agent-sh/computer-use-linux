@@ -1568,11 +1568,14 @@ impl ComputerUseLinux {
             .as_ref()
             .and_then(|window| window.title.clone());
 
+        let mut clipboard_note = None;
         let raw_capture = if let Some(window) = niri_direct_window {
             let _hold = self.indicator.hold_for_capture().await?;
-            capture_niri_window(window)
+            let (raw_capture, note) = capture_niri_window(window)
                 .await
-                .context("targeted screenshot failed")?
+                .context("targeted screenshot failed")?;
+            clipboard_note = note;
+            raw_capture
         } else {
             let raw_capture = {
                 let _hold = self.indicator.hold_for_capture().await?;
@@ -1701,6 +1704,9 @@ impl ComputerUseLinux {
         if let Some(note) = off_screen_note {
             caption["window_off_screen"] = serde_json::json!(true);
             caption["off_screen_note"] = serde_json::json!(note);
+        }
+        if let Some(note) = clipboard_note {
+            caption["clipboard_note"] = serde_json::json!(note);
         }
         self.screenshot_tool_result(capture, caption, params.screenshot_file_path.as_deref())
             .await
@@ -7705,6 +7711,7 @@ impl ComputerUseLinux {
                     .as_ref()
                     .filter(|window| niri_window_capture_applies(window));
                 let niri_direct_capture = niri_direct_window.is_some();
+                let mut clipboard_note = None;
                 let raw_capture = {
                     let hold_started = std::time::Instant::now();
                     let _hold = self.indicator.hold_for_capture().await?;
@@ -7716,9 +7723,11 @@ impl ComputerUseLinux {
                         }
                     }
                     if let Some(window) = niri_direct_window {
-                        capture_niri_window(window)
+                        let (raw_capture, note) = capture_niri_window(window)
                             .await
-                            .context("post-action screenshot failed")?
+                            .context("post-action screenshot failed")?;
+                        clipboard_note = note;
+                        raw_capture
                     } else {
                         capture_screenshot_raw()
                             .await
@@ -7729,8 +7738,9 @@ impl ComputerUseLinux {
                     self.cache_desktop_size(raw_capture.width, raw_capture.height);
                     self.note_capture_space(&raw_capture).await;
                 }
-                let off_screen_note = if niri_direct_capture {
-                    None
+                // A niri capture is never off screen; its note is about the clipboard.
+                let capture_note = if niri_direct_capture {
+                    clipboard_note
                 } else {
                     match crop_window
                         .as_ref()
@@ -7789,12 +7799,12 @@ impl ComputerUseLinux {
                     },
                     None => None,
                 };
-                Ok((prepared, cropped, window_label, off_screen_note, file_path))
+                Ok((prepared, cropped, window_label, capture_note, file_path))
             }
             .await;
 
             match result {
-                Ok((prepared, cropped, window_title, off_screen_note, file_path)) => {
+                Ok((prepared, cropped, window_title, capture_note, file_path)) => {
                     let mut summary = ScreenshotSummary::from(&prepared);
                     summary.cropped_to_window = Some(cropped);
                     summary.window_title = window_title;
@@ -7804,7 +7814,7 @@ impl ComputerUseLinux {
                     }
                     summary.file_path = file_path;
                     observation.screenshot = Some(summary);
-                    if let Some(note) = off_screen_note {
+                    if let Some(note) = capture_note {
                         notes.push(note);
                     }
                 }
@@ -13542,14 +13552,17 @@ fn niri_window_capture_applies(window: &WindowInfo) -> bool {
 static NIRI_CAPTURE_FIXTURE: std::sync::Mutex<Option<RawScreenshotCapture>> =
     std::sync::Mutex::new(None);
 
-async fn capture_niri_window(window: &WindowInfo) -> Result<RawScreenshotCapture> {
+/// The capture, and a note when the clipboard saved before it was not restored.
+async fn capture_niri_window(
+    window: &WindowInfo,
+) -> Result<(RawScreenshotCapture, Option<String>)> {
     #[cfg(test)]
     if let Some(capture) = NIRI_CAPTURE_FIXTURE
         .lock()
         .ok()
         .and_then(|fixture| fixture.clone())
     {
-        return Ok(capture);
+        return Ok((capture, None));
     }
     let capture = crate::windowing::backends::niri::capture_window(window)
         .await
@@ -13559,13 +13572,16 @@ async fn capture_niri_window(window: &WindowInfo) -> Result<RawScreenshotCapture
                 window.window_id
             )
         })?;
-    Ok(RawScreenshotCapture {
-        mime_type: "image/png".to_string(),
-        bytes: capture.png,
-        source: NIRI_WINDOW_SCREENSHOT_SOURCE.to_string(),
-        width: capture.width,
-        height: capture.height,
-    })
+    Ok((
+        RawScreenshotCapture {
+            mime_type: "image/png".to_string(),
+            bytes: capture.png,
+            source: NIRI_WINDOW_SCREENSHOT_SOURCE.to_string(),
+            width: capture.width,
+            height: capture.height,
+        },
+        capture.clipboard_note,
+    ))
 }
 
 /// Convert a window's bounds into a crop rectangle, if it has a usable origin
