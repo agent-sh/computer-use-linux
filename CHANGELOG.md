@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The readiness block of `get_app_state` and the `doctor` tool reports `last_screenshot_capture`: whether the latest raw capture the server attempted, from any tool, succeeded, its `source`, and `age_seconds`. It is history, not a check made for the report.
+- Pi: with codemode in `"only"` mode, enabling Computer Use tools no longer makes Anthropic drop the thinking blocks that followed. Pi declared the enabled tools to the model until the next prompt, then hid them and removed their declarations from the history it had already sent, so Anthropic reported `prefix_binding_mismatch`. The loader now hides the tools it enables from the start, and its result says to call them from codemode scripts ([#557](https://github.com/agent-sh/computer-use-linux/issues/557)).
+
+### Changed
+
+- The Pi development dependencies move to `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` 1.10.0, so the Pi tests run against the release the issue was reported on.
 
 ## [0.7.68] - 2026-12-09
 

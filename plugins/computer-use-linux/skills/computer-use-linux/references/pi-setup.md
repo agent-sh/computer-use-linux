@@ -76,6 +76,10 @@ text(result.text);
 for (const block of result.images) image(block);
 ```
 
+With `codemode.mode` set to `"only"`, Pi hides active tools from the model and
+lists them in the codemode section of the prompt. Tools the loader enables are
+hidden from the call that enables them, so call them from codemode scripts.
+
 ## Safe operating loop
 
 1. Enable `get_app_state`, `list_windows`, and any likely action tools.

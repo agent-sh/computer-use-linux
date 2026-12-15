@@ -39,6 +39,7 @@ const PACKAGE_NAME = "@avifen/computer-use-linux";
 const ACTIVE_TOOLS_ENTRY = "computer-use-linux-active-tools";
 const LOADER_TOOL_NAME = "computer_use_linux_tools";
 const TOOL_PREFIX = "computer_use_linux_";
+const CODEMODE_TOOL_NAME = "codemode";
 const DEFAULT_TOOLS = [
 	"doctor",
 	"list_windows",
@@ -447,11 +448,12 @@ function searchTools(query: string): GeneratedMcpToolDefinition[] {
 }
 
 function selectTools(
-	tools: string[] | undefined,
+	tools: readonly unknown[] | undefined,
 	query: string | undefined,
 ): GeneratedMcpToolDefinition[] {
 	const selected = new Map<string, GeneratedMcpToolDefinition>();
 	for (const name of tools ?? []) {
+		if (typeof name !== "string") continue;
 		const tool = TOOL_BY_ORIGINAL_NAME.get(name);
 		if (tool) selected.set(name, tool);
 	}
@@ -678,6 +680,17 @@ export function createComputerUseLinuxExtension(
 		// never starts a server nothing would close.
 		let session = 0;
 
+		// Pi's codemode with `codemode.mode` "only" leaves the declarations of
+		// active tools out of requests and lists them in its prompt section
+		// instead. It decides which tools to hide when a prompt starts, so tools
+		// enabled during a prompt are declared to the model until the next one,
+		// and that prompt rewrites the declaration already sent. Anthropic then
+		// drops the thinking blocks that followed it (#557).
+		const codemodeHidesTools = (active: Iterable<string>) => {
+			if (![...active].includes(CODEMODE_TOOL_NAME)) return false;
+			return pi.getSettings?.().codemode?.mode === "only";
+		};
+
 		// The package's binary comes before PATH, as after an install whose
 		// script ran: it matches this extension's catalog.
 		const resolveLaunch = async () => {
@@ -811,6 +824,18 @@ export function createComputerUseLinuxExtension(
 				"After enabling Computer Use tools, begin with computer_use_linux_get_app_state; use computer_use_linux_list_windows or computer_use_linux_focused_window before targeted keyboard input, and re-observe after the UI changes.",
 			],
 			parameters: LoaderParameters,
+			// Hide the enabled tools from the start, as codemode hides them from
+			// the next prompt on, so every request carries the same history.
+			// Scripts still call them: they stay active.
+			prepareLoadout(loadout) {
+				const declared = loadout.declared.map((tool) => tool.name);
+				if (!codemodeHidesTools(declared)) return undefined;
+				return {
+					hiddenDeclarations: declared.filter((name) =>
+						NATIVE_TOOL_NAME_SET.has(name),
+					),
+				};
+			},
 			async execute(_toolCallId, params) {
 				const selected = selectTools(params.tools, params.query);
 				if (selected.length === 0) {
@@ -843,6 +868,12 @@ export function createComputerUseLinuxExtension(
 				const lines = selected.map(
 					(tool) => `- ${tool.name}: ${tool.description}`,
 				);
+				if (codemodeHidesTools(pi.getActiveTools())) {
+					lines.push(
+						`Call them from codemode scripts, for example \`await tools.${TOOL_PREFIX}${selected[0].name}({...})\`; ` +
+							`\`return await api("${TOOL_PREFIX}${selected[0].name}")\` shows a tool's arguments.`,
+					);
+				}
 				return {
 					content: [
 						{

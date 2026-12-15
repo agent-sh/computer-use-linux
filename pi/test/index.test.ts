@@ -83,6 +83,7 @@ function createPi() {
 		data: unknown;
 	}> = [];
 	let activeTools = ["read", "bash"];
+	const settings: { codemode?: { mode: "on" | "only" } } = {};
 	const notify = vi.fn();
 	const pi = {
 		registerTool(tool: ToolDefinition) {
@@ -96,6 +97,12 @@ function createPi() {
 		},
 		getActiveTools() {
 			return [...activeTools];
+		},
+		getPendingNamespaces() {
+			return [];
+		},
+		getSettings() {
+			return settings;
 		},
 		setActiveTools(names: string[]) {
 			activeTools = [...names];
@@ -131,6 +138,7 @@ function createPi() {
 
 	return {
 		activeTools: () => [...activeTools],
+		settings,
 		emit,
 		handlers,
 		notify,
@@ -223,6 +231,49 @@ describe("native Pi extension", () => {
 			matches: ["doctor", "get_app_state"],
 		});
 		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
+	it("hides enabled tools from requests when codemode lists them instead", async () => {
+		const harness = load();
+		await harness.emit("session_start");
+		const loader = harness.tools.get("computer_use_linux_tools")!;
+		const declared = (names: string[]) => ({
+			declared: names.map((name) => ({ name })),
+		});
+		const loadout = declared([
+			"read",
+			"codemode",
+			"computer_use_linux_tools",
+			"computer_use_linux_screenshot",
+		]);
+
+		// Codemode is off or declares the tools: nothing is hidden.
+		harness.settings.codemode = { mode: "only" };
+		expect(
+			loader.prepareLoadout?.(
+				declared(["read", "computer_use_linux_tools", "computer_use_linux_screenshot"]) as never,
+			),
+		).toBeUndefined();
+		harness.settings.codemode = { mode: "on" };
+		expect(loader.prepareLoadout?.(loadout as never)).toBeUndefined();
+
+		harness.settings.codemode = { mode: "only" };
+		expect(loader.prepareLoadout?.(loadout as never)).toEqual({
+			hiddenDeclarations: ["computer_use_linux_screenshot"],
+		});
+
+		harness.pi.setActiveTools([...harness.activeTools(), "codemode"]);
+		const result = await loader.execute(
+			"loader",
+			{ tools: ["screenshot"] },
+			undefined,
+			undefined,
+			{} as never,
+		);
+		expect(result.content[0]).toMatchObject({
+			type: "text",
+			text: expect.stringContaining("await tools.computer_use_linux_screenshot({...})"),
+		});
 	});
 
 	it("restores enabled tools from persisted branch state", async () => {
@@ -330,7 +381,11 @@ describe("native Pi extension", () => {
 				};
 			},
 		} as never);
-		expect(result.content).toContainEqual({ type: "text", text: "screenshot" });
+		// Pi 1.10 names the saved image file after the text in the same item.
+		expect(result.content).toContainEqual({
+			type: "text",
+			text: expect.stringMatching(/^screenshot\n\[Image saved to /),
+		});
 		expect(result.content).toContainEqual({ type: "image", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aENsAAAAASUVORK5CYII=", mimeType: "image/png" });
 	});
 
