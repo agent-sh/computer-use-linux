@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `press_key` chords on COSMIC through the RemoteDesktop portal hold their modifiers again. COSMIC handles a portal keysym as a tap and releases it at once, so `Ctrl+A` sent Control as a keysym, Control was up before A arrived, and the field got a literal `a`. COSMIC chords now go out as physical keycodes, as on KDE: modifiers held, the key pressed and released, then the modifiers released in reverse. Text from `type_text` keeps the keysym route, and GNOME keeps its keysym modifiers for remapped keys ([#191](https://github.com/agent-sh/computer-use-linux/issues/191)). Thanks to [@justinmeader](https://github.com/justinmeader) ([#556](https://github.com/agent-sh/computer-use-linux/issues/556)).
+- A window `app_id` target now matches a full reverse-DNS id with or without a trailing `.desktop`, in either direction and ignoring case. `get_app_state` and the other window targets found no window for `org.gnome.Calculator` when `list_windows` reported `org.gnome.Calculator.desktop`. An exact match still comes first, an alias that names two applications is still refused, and a dotted id with another prefix never falls back to its last part ([#561](https://github.com/agent-sh/computer-use-linux/issues/561)).
 
 ## [0.7.68] - 2026-12-09
 

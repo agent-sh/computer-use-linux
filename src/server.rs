@@ -5424,8 +5424,11 @@ struct GetAppStateParams {
     /// when possible.
     #[serde(default)]
     terminal_cwd: Option<String>,
-    /// Application id. Also scopes the accessibility tree when it matches an
-    /// AT-SPI root.
+    /// Application id from list_windows, ignoring ASCII case. A trailing
+    /// .desktop is optional (org.gnome.Calculator matches
+    /// org.gnome.Calculator.desktop), and a name without dots matches the last
+    /// part (Calculator). Also scopes the accessibility tree when it matches
+    /// an AT-SPI root.
     #[serde(default)]
     app_id: Option<String>,
     /// Window manager class. Also scopes the accessibility tree when it matches
@@ -8238,11 +8241,10 @@ impl ComputerUseLinux {
             // the explicit app identity either.
             let rejected = window_enumerated && window_context.is_none();
             let contradictory = window_context.is_some_and(|window| {
-                !window.app_id.as_deref().is_some_and(|actual| {
-                    actual.eq_ignore_ascii_case(app_id)
-                        || (!app_id.contains('.')
-                            && crate::windows::app_id_leaf(actual).eq_ignore_ascii_case(app_id))
-                })
+                !window
+                    .app_id
+                    .as_deref()
+                    .is_some_and(|actual| crate::windows::app_id_matches(actual, app_id))
             });
             if rejected || contradictory {
                 return Some(UNMATCHABLE_ACCESSIBILITY_APP_FILTER.to_string());
@@ -18266,6 +18268,30 @@ esac
                 Some(UNMATCHABLE_ACCESSIBILITY_APP_FILTER)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn app_id_without_desktop_suffix_keeps_its_resolved_window() {
+        let backend = ComputerUseLinux::default();
+        let window = window_info(
+            1,
+            Some("Calculator"),
+            Some("org.gnome.Calculator.desktop"),
+            None,
+            Some(123),
+        );
+        let params: GetAppStateParams =
+            serde_json::from_value(serde_json::json!({ "app_id": "org.gnome.Calculator" }))
+                .unwrap();
+        let resolved =
+            resolve_window_target(std::slice::from_ref(&window), &params.window_target()).unwrap();
+        let filter = backend
+            .resolve_accessibility_app_filter_with(&params, Some(resolved), true, || async {
+                Ok(Vec::new())
+            })
+            .await;
+        // The window's pid scopes the traversal; the filter is not refused.
+        assert_eq!(filter, None);
     }
 
     #[test]
