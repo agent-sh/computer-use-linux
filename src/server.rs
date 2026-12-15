@@ -5148,11 +5148,10 @@ fn optional_screenshot_after_schema(_gen: &mut schemars::SchemaGenerator) -> sch
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 struct PostActionCaptureParams {
-    /// Capture and return a post-action screenshot in the same result: `true` or
-    /// `"screen"` captures the full desktop; `"window"` crops to the action's
-    /// target window (or the focused window when untargeted); `false` disables capture.
-    /// On niri, the screenshot-window fallback shows a desktop notification
-    /// and replaces the clipboard. We restore it only if it still holds the captured PNG.
+    /// After the action, `true` or `"screen"` captures the desktop, `"window"` the
+    /// target or focused window, and `false` disables capture.
+    /// The niri window fallback shows a desktop notification and replaces the
+    /// clipboard. We restore it only if it still holds the captured PNG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "optional_screenshot_after_schema")]
     screenshot_after: Option<ScreenshotAfter>,
