@@ -1,6 +1,6 @@
 [package]
 name = "computer-use-linux"
-version = "0.7.68"
+version = "0.7.69"
 edition = "2021"
 # kbvm, the pure-Rust XKB parser behind the GNOME keymap preflight, needs Rust 1.95.
 rust-version = "1.95"
@@ -23,6 +23,7 @@ include = [
     "/scripts/app_state_capture_order_test.py",
     "/scripts/background_input_test.py",
     "/scripts/cosmic_focus_test.py",
+    "/scripts/gnome_extension_caller_fixture.js",
     "/scripts/gnome_indicator_test.py",
     "/scripts/hyprland_background_test.py",
     "/scripts/socket_fixture.py",

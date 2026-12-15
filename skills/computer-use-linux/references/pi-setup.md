@@ -76,6 +76,10 @@ text(result.text);
 for (const block of result.images) image(block);
 ```
 
+With `codemode.mode` set to `"only"`, Pi hides active tools from the model and
+lists them in the codemode section of the prompt. Tools the loader enables are
+hidden from the call that enables them, so call them from codemode scripts.
+
 ## Safe operating loop
 
 1. Enable `get_app_state`, `list_windows`, and any likely action tools.
@@ -165,4 +169,4 @@ Ready output has:
 - `can_capture_screenshots: false`
 - `blockers: []`
 
-Doctor detects screenshot routes without capturing or requesting consent. Treat unverified capture as a warning. Call `get_app_state` with `include_screenshot: true` to verify it: a successful raw capture reports `screenshot_capture_status: "verified"` and `can_capture_screenshots: true`; a failure reports `failed` and keeps the boolean false. Inspect `screenshot_error` for the full backend cause.
+Doctor detects screenshot routes without capturing or requesting consent. Treat unverified capture as a warning. Call `get_app_state` with `include_screenshot: true` to verify it: a successful raw capture reports `screenshot_capture_status: "verified"` and `can_capture_screenshots: true`; a failure reports `failed` and keeps the boolean false. Inspect `screenshot_error` for the full backend cause. A `get_app_state` call with `include_screenshot: false` does not test capture: the status stays `unverified`, and the warning and next step say the request skipped capture. A tree-only task needs no screenshot. `last_screenshot_capture` reports the latest raw capture this server attempted, from any tool, as `ok`, `source` and `age_seconds`. It is history, not a new check: permissions can change after it.

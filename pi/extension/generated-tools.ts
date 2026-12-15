@@ -7,9 +7,9 @@ export interface GeneratedMcpToolDefinition {
 	annotations: Record<string, unknown>;
 }
 
-export const GENERATED_SERVER_VERSION = "0.7.68";
-export const GENERATED_TOOL_CATALOG_HASH = "87f2a0327b45c9766993685a755a3ca2970f5db8e09a352c05ae7a6abb43ab50";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "59edb7daebd55d05fb1c9ad28ad331cedce766fc90fe5a4a235a2a7232de51c5";
+export const GENERATED_SERVER_VERSION = "0.7.69";
+export const GENERATED_TOOL_CATALOG_HASH = "1de702037e71dcac1b5e9097604ac29756fbbe7a150c80534fff96dc44721927";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "70bb4315de07847cada8179d17980375df43fc6aae9eb3a1b602b1bb77c32e4b";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -872,7 +872,7 @@ export const GENERATED_MCP_TOOLS =
       "properties": {
         "app_id": {
           "default": null,
-          "description": "Application id. Also scopes the accessibility tree when it matches an\nAT-SPI root.",
+          "description": "Application id from list_windows, ignoring ASCII case. A trailing\n.desktop is optional (org.gnome.Calculator matches\norg.gnome.Calculator.desktop), and a name without dots matches the last\npart (Calculator). Also scopes the accessibility tree when it matches\nan AT-SPI root.",
           "type": [
             "string",
             "null"
@@ -1717,7 +1717,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Press a key or key-combination on the keyboard, optionally after focusing a target window or terminal selector. Key grammar (case-insensitive; hyphens/spaces ignored): combos join with '+', e.g. Ctrl+L or Ctrl+Shift+T. Modifiers: ctrl/control, alt/option, shift, meta/super/cmd/command. Named keys: enter/return, kp_enter (keypad Enter), escape/esc, tab, backspace, delete/del, space, home, end, pageup, pagedown, arrowleft/left, arrowright/right, arrowup/up, arrowdown/down, f1-f12. Plus single US letters a-z and digits 0-9. Anything else returns an error (never silently dropped). With PIXELFLUX_CU and PIXELFLUX_CU_TOKEN set, chords go to pixelflux. An unreachable pixelflux falls through to the routes below; a pixelflux error does not. On X11, chords go through xdotool (XTEST), or ydotool when xdotool is missing or cannot start. On Wayland, chords are sent through an active remote desktop portal keyboard session when one is available (or when ydotool is absent), falling back to ydotool otherwise. When ydotool is absent and the session has no RemoteDesktop portal (for example wlroots compositors) or CreateSession fails before any consent dialog, chords go through wtype instead; a request the user cancels in the portal dialog is never replayed. Portal chords send modifiers and named keys as keysyms so remapped keys (e.g. Caps Lock swapped with Control) follow the active keymap; letters and digits are physical US positions. On KDE Plasma every key in a portal chord is a physical keycode. Note: compositor-level shortcuts (e.g. Super+Up) may be consumed by GNOME before reaching the app. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. On an element, only keys that mean an action map (Enter or space on a button or menu item, space on a check box, radio button or toggle, Enter on a link or a single-line field with an activate action); others have no route there. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+    "description": "Press a key or key-combination on the keyboard, optionally after focusing a target window or terminal selector. Key grammar (case-insensitive; hyphens/spaces ignored): combos join with '+', e.g. Ctrl+L or Ctrl+Shift+T. Modifiers: ctrl/control, alt/option, shift, meta/super/cmd/command. Named keys: enter/return, kp_enter (keypad Enter), escape/esc, tab, backspace, delete/del, space, home, end, pageup, pagedown, arrowleft/left, arrowright/right, arrowup/up, arrowdown/down, f1-f12. Plus single US letters a-z and digits 0-9. Anything else returns an error (never silently dropped). With PIXELFLUX_CU and PIXELFLUX_CU_TOKEN set, chords go to pixelflux. An unreachable pixelflux falls through to the routes below; a pixelflux error does not. On X11, chords go through xdotool (XTEST), or ydotool when xdotool is missing or cannot start. On Wayland, chords are sent through an active remote desktop portal keyboard session when one is available (or when ydotool is absent), falling back to ydotool otherwise. When ydotool is absent and the session has no RemoteDesktop portal (for example wlroots compositors) or CreateSession fails before any consent dialog, chords go through wtype instead; a request the user cancels in the portal dialog is never replayed. Portal chords send modifiers and named keys as keysyms so remapped keys (e.g. Caps Lock swapped with Control) follow the active keymap; letters and digits are physical US positions. On KDE Plasma and COSMIC every key in a portal chord is a physical keycode, so a remapped modifier key is not followed there. Note: compositor-level shortcuts (e.g. Super+Up) may be consumed by GNOME before reaching the app. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. On an element, only keys that mean an action map (Enter or space on a button or menu item, space on a check box, radio button or toggle, Enter on a link or a single-line field with an activate action); others have no route there. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
       "$defs": {
         "KeyboardDelivery": {
@@ -2024,6 +2024,56 @@ export const GENERATED_MCP_TOOLS =
       "type": "object"
     },
     "name": "press_key"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Close this server's RemoteDesktop portal session and delete its saved grant, so the next action through the portal opens a new portal dialog. Use it when a pointer action is refused because the session shares only some monitors: after the reset, share every monitor the task needs in the new dialog. devices picks what to reset: \"pointer\" (default; the pointer session is the only one that selects monitors), \"keyboard\" (the keyboard and keyboard+clipboard sessions), or \"all\". The saved grant is the restore token kept with COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1. Sends no input and does not restart the server.",
+    "inputSchema": {
+      "$defs": {
+        "PortalResetDevices": {
+          "description": "Which RemoteDesktop portal sessions reset_portal_session closes.",
+          "oneOf": [
+            {
+              "const": "pointer",
+              "description": "The pointer session, the only one that selects monitors.",
+              "type": "string"
+            },
+            {
+              "const": "keyboard",
+              "description": "The keyboard and keyboard+clipboard sessions.",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "description": "Pointer, keyboard and keyboard+clipboard.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "devices": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalResetDevices"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"pointer\" (default), \"keyboard\" or \"all\"."
+        }
+      },
+      "type": "object"
+    },
+    "name": "reset_portal_session"
   },
   {
     "annotations": {

@@ -1758,7 +1758,7 @@ impl PointerButton {
     }
 }
 
-pub(crate) const PERSIST_REMOTE_DESKTOP_ENV: &str = "COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP";
+const PERSIST_REMOTE_DESKTOP_ENV: &str = "COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP";
 /// `SelectDevices` persist_mode: keep the grant until the user revokes it.
 const PERSIST_MODE_UNTIL_REVOKED: u32 = 2;
 /// `persist_mode` and `restore_token` were added in version 2.
@@ -1771,14 +1771,23 @@ const RESTORE_TOKEN_MAX_LEN: usize = 4096;
 const RESTORE_LOCK_WAIT: Duration = Duration::from_secs(3);
 const RESTORE_LOCK_POLL: Duration = Duration::from_millis(20);
 
-#[derive(Clone, Copy)]
-enum PortalDeviceKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortalDeviceKind {
     Pointer,
     Keyboard,
     KeyboardClipboard,
 }
 
 impl PortalDeviceKind {
+    /// The name a reset reports for this kind's session and grant.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Pointer => "pointer",
+            Self::Keyboard => "keyboard",
+            Self::KeyboardClipboard => "keyboard+clipboard",
+        }
+    }
+
     fn token_file_name(self) -> &'static str {
         match self {
             Self::Pointer => "remote-desktop-pointer.token",
@@ -2008,6 +2017,45 @@ fn lacks_interface(introspection: &str, interface: &str) -> bool {
             .iter()
             .any(|item| item.name().as_str() == interface)
     })
+}
+
+/// Deletes the saved restore token of `kind`, so its next session opens a
+/// portal dialog instead of restoring the old grant. Holds the token lock,
+/// so it waits, bounded, for a session start in another process. True when
+/// a token was deleted. No state directory means nothing is saved.
+pub(crate) async fn forget_restore_token(kind: PortalDeviceKind) -> io::Result<bool> {
+    let joined = tokio::task::spawn_blocking(move || {
+        let directory = match remote_desktop_state_dir_from_env() {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        forget_restore_token_in(&directory, kind, RESTORE_LOCK_WAIT)
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+fn forget_restore_token_in(
+    directory: &Path,
+    kind: PortalDeviceKind,
+    wait: Duration,
+) -> io::Result<bool> {
+    match fs::symlink_metadata(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    ensure_private_dir(directory)?;
+    let lock = open_lock_file(&directory.join(kind.lock_file_name()))?;
+    lock_exclusive(&lock, wait)?;
+    let path = directory.join(kind.token_file_name());
+    let existed = fs::symlink_metadata(&path).is_ok();
+    remove_token_file(&path)?;
+    Ok(existed)
 }
 
 async fn claim_restore_permit(
@@ -4440,6 +4488,60 @@ mod tests {
         };
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn forgetting_a_grant_deletes_only_that_token() {
+        let dir = TempState::new();
+        for (kind, token) in [
+            (PortalDeviceKind::Pointer, "pointer-token"),
+            (PortalDeviceKind::Keyboard, "keyboard-token"),
+        ] {
+            RestorePermit::acquire_in(&dir.path, kind)
+                .unwrap()
+                .commit(ParsedRestoreToken::Usable(token.to_string()))
+                .unwrap();
+        }
+        let wait = std::time::Duration::from_millis(80);
+        assert!(forget_restore_token_in(&dir.path, PortalDeviceKind::Pointer, wait).unwrap());
+        assert!(!dir.path.join("remote-desktop-pointer.token").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path.join("remote-desktop-keyboard.token")).unwrap(),
+            "keyboard-token"
+        );
+        let next = RestorePermit::acquire_in(&dir.path, PortalDeviceKind::Pointer).unwrap();
+        assert_eq!(next.token(), None);
+        drop(next);
+        // Nothing left to forget.
+        assert!(!forget_restore_token_in(&dir.path, PortalDeviceKind::Pointer, wait).unwrap());
+    }
+
+    #[test]
+    fn forgetting_a_grant_waits_for_the_token_lock_and_creates_no_directory() {
+        let dir = TempState::new();
+        RestorePermit::acquire_in(&dir.path, PortalDeviceKind::Pointer)
+            .unwrap()
+            .commit(ParsedRestoreToken::Usable("pointer-token".to_string()))
+            .unwrap();
+        let held = RestorePermit::acquire_in(&dir.path, PortalDeviceKind::Pointer).unwrap();
+        let error = forget_restore_token_in(
+            &dir.path,
+            PortalDeviceKind::Pointer,
+            std::time::Duration::from_millis(80),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(dir.path.join("remote-desktop-pointer.token").exists());
+        drop(held);
+
+        let missing = dir.path.join("missing");
+        assert!(!forget_restore_token_in(
+            &missing,
+            PortalDeviceKind::Pointer,
+            std::time::Duration::from_millis(80)
+        )
+        .unwrap());
+        assert!(!missing.exists());
     }
 
     fn owned_portal_string(value: &str) -> OwnedValue {
