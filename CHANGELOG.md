@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.72] - 2026-12-15
+
 ### Fixed
 
 - Umbriel layouts whose outputs use different scales now work. `grim -` captures all outputs at the greatest output scale, so window bounds, per-monitor screenshots and the uinput pointer now use that capture space instead of reporting no bounds. A single-output portal capture still places correctly. Window bounds are published before the first screenshot when `grim` is installed, not only with `dms`. Thanks to [@MareDevi](https://github.com/MareDevi) ([#578](https://github.com/agent-sh/computer-use-linux/pull/578)).
@@ -1389,7 +1391,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...HEAD
+[0.7.72]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...v0.7.72
 [0.7.71]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...v0.7.71
 [0.7.70]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...v0.7.70
 [0.7.69]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.68...v0.7.69
