@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On niri, targeted `screenshot` and `screenshot_after="window"` can capture by id when window bounds are missing, as on niri 26.04 with tiled windows. This fallback respects forced screenshot backends and stays disabled for read-only `get_app_state`. Each capture shows a desktop notification and replaces the clipboard. The server saves the clipboard first and restores it only if it still holds the captured PNG.
 
+## [0.7.70] - 2026-12-15
+
+### Fixed
+
+- A click, scroll or drag through the uinput pointer at the point of the previous one moves the pointer there again. The kernel drops an absolute event that repeats the axis's last value, so the move sent nothing, and if the physical mouse had moved in between, the button was pressed where the mouse was, with `ok: true`. A move that repeats the device's last position now goes one unit off in its own frame, then to the target. Other moves send one frame as before, and a drag step that repeats the previous one sends none. Thanks to [@SeitoMoyi](https://github.com/SeitoMoyi) ([#569](https://github.com/agent-sh/computer-use-linux/issues/569)).
+
 ## [0.7.69] - 2026-12-15
 
 ### Fixed
@@ -1373,7 +1379,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...HEAD
+[0.7.70]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...v0.7.70
 [0.7.69]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.68...v0.7.69
 [0.7.68]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.67...v0.7.68
 [0.7.67]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.66...v0.7.67
