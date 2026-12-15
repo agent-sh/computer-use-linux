@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `press_key` chords on COSMIC through the RemoteDesktop portal hold their modifiers again. COSMIC handles a portal keysym as a tap and releases it at once, so `Ctrl+A` sent Control as a keysym, Control was up before A arrived, and the field got a literal `a`. COSMIC chords now go out as physical keycodes, as on KDE: modifiers held, the key pressed and released, then the modifiers released in reverse. Text from `type_text` keeps the keysym route, and GNOME keeps its keysym modifiers for remapped keys ([#191](https://github.com/agent-sh/computer-use-linux/issues/191)). Thanks to [@justinmeader](https://github.com/justinmeader) ([#556](https://github.com/agent-sh/computer-use-linux/issues/556)).
 - A window `app_id` target now matches a full reverse-DNS id with or without a trailing `.desktop`, in either direction and ignoring case. `get_app_state` and the other window targets found no window for `org.gnome.Calculator` when `list_windows` reported `org.gnome.Calculator.desktop`. An exact match still comes first, an alias that names two applications is still refused, and a dotted id with another prefix never falls back to its last part ([#561](https://github.com/agent-sh/computer-use-linux/issues/561)).
+- `get_app_state` with `include_screenshot: false` no longer asks for a screenshot to verify capture. The status stays `unverified` and `can_capture_screenshots` stays false, but the warning and `recommended_next_step` now say the request skipped capture and that a tree-only task needs no action. To get an image, call `screenshot` or pass `include_screenshot: true` ([#560](https://github.com/agent-sh/computer-use-linux/issues/560)).
+
+### Added
+
+- The readiness block of `get_app_state` and the `doctor` tool reports `last_screenshot_capture`: whether the latest raw capture the server attempted, from any tool, succeeded, its `source`, and `age_seconds`. It is history, not a check made for the report.
 
 ## [0.7.68] - 2026-12-09
 

@@ -643,11 +643,11 @@ impl ComputerUseLinux {
         )
     )]
     async fn doctor(&self) -> Json<DoctorReport> {
-        Json(
-            tokio::task::spawn_blocking(doctor_report)
-                .await
-                .expect("diagnostics task panicked"),
-        )
+        let mut report = tokio::task::spawn_blocking(doctor_report)
+            .await
+            .expect("diagnostics task panicked");
+        report.readiness.last_screenshot_capture = crate::screenshot_impl::last_capture_attempt();
+        Json(report)
     }
 
     #[tool(
@@ -1190,7 +1190,11 @@ impl ComputerUseLinux {
         }
         if let Some(captured) = screenshot_captured {
             diagnostics.readiness.record_screenshot_result(captured);
+        } else if !include_screenshot {
+            diagnostics.readiness.record_screenshot_skipped();
         }
+        diagnostics.readiness.last_screenshot_capture =
+            crate::screenshot_impl::last_capture_attempt();
         let snapshot_id = if accessibility_error.is_none() {
             // Record a pid only when the tree's roots were matched by it. An
             // explicit app-name filter can match another process when this pid
@@ -8312,8 +8316,7 @@ impl ComputerUseLinux {
         {
             return None;
         }
-        Some(
-            async {
+        let result = async {
                 let capture =
                     crate::windowing::backends::hyprland::capture_window(window).await?;
                 let note = capture.hidden_workspace.as_ref().map(|hidden| {
@@ -8345,8 +8348,9 @@ impl ComputerUseLinux {
                     note,
                 ))
             }
-            .await,
-        )
+            .await;
+        crate::screenshot_impl::record_capture_attempt(result.as_ref().map(|(raw, _)| raw));
+        Some(result)
     }
 
     /// Hyprland background input: when opted in with
@@ -16986,6 +16990,7 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
                 can_send_development_input: true,
                 can_capture_screenshots: true,
                 screenshot_capture_status: crate::diagnostics::ScreenshotCaptureStatus::Verified,
+                last_screenshot_capture: None,
                 recommended_next_step: String::new(),
                 blockers: Vec::new(),
                 warnings: Vec::new(),
@@ -17033,6 +17038,32 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
         assert_eq!(structured["screenshot"]["width"], 64);
         assert_eq!(structured["screenshot"]["mime_type"], "image/png");
         assert!(structured["screenshot"].get("data_url").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_tree_only_app_state_says_capture_was_skipped_not_unverified() {
+        // Issue #560: include_screenshot=false used to ask for a screenshot to
+        // verify capture on every call, even right after a capture worked.
+        let (server, _) = server_with_labelled_diagnostics(|| false, || true);
+        let state =
+            app_state_value(&server, serde_json::json!({"include_screenshot": false})).await;
+        let readiness = &state["readiness"];
+        assert_eq!(readiness["can_capture_screenshots"], false, "{readiness}");
+        assert_eq!(readiness["screenshot_capture_status"], "unverified");
+        let warnings = readiness["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.as_str().unwrap().contains("to verify capture")),
+            "{readiness}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning
+                .as_str()
+                .unwrap()
+                .starts_with("This request skipped screenshot capture")),
+            "{readiness}"
+        );
     }
 
     #[test]
