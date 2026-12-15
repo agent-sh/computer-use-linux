@@ -168,7 +168,9 @@ impl ClipboardSession {
     /// Dispatch Wayland events until a new selection arrives. A device that
     /// finished counts as a change, so the next check refuses to restore.
     fn wait_for_selection_change(&mut self, until: Instant) -> Result<bool> {
-        let generation = self.state.selection_generation;
+        // Count from the selection the last check looked at, so an event that
+        // check already dispatched still counts as the change.
+        let generation = self.generation;
         let changed = dispatch_until(&mut self.queue, &mut self.state, until, |state| {
             state.finished || state.selection_generation != generation
         })
