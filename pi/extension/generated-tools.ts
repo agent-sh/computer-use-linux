@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.68";
-export const GENERATED_TOOL_CATALOG_HASH = "549eb60428600b3a6ad5470b05ec08bfd8e74a6d76d345e28cee65ca9792f93a";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "7908bbc16cdc2b8983517481a4bb35bb5e9850e2feb84b28a52ca2a4145e3882";
+export const GENERATED_TOOL_CATALOG_HASH = "5e68c33e7225976c7050700e93503461e82e537ae7fadb6b74a2b2ac57ff3c7e";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d8ee7287a1d26afabed91883e88c0b70d900c4552dd15552993c9455e8cb156a";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -2024,6 +2024,56 @@ export const GENERATED_MCP_TOOLS =
       "type": "object"
     },
     "name": "press_key"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Close this server's RemoteDesktop portal session and delete its saved grant, so the next action through the portal opens a new portal dialog. Use it when a pointer action is refused because the session shares only some monitors: after the reset, share every monitor the task needs in the new dialog. devices picks what to reset: \"pointer\" (default; the pointer session is the only one that selects monitors), \"keyboard\" (the keyboard and keyboard+clipboard sessions), or \"all\". The saved grant is the restore token kept with COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1. Sends no input and does not restart the server.",
+    "inputSchema": {
+      "$defs": {
+        "PortalResetDevices": {
+          "description": "Which RemoteDesktop portal sessions reset_portal_session closes.",
+          "oneOf": [
+            {
+              "const": "pointer",
+              "description": "The pointer session, the only one that selects monitors.",
+              "type": "string"
+            },
+            {
+              "const": "keyboard",
+              "description": "The keyboard and keyboard+clipboard sessions.",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "description": "Pointer, keyboard and keyboard+clipboard.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "devices": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalResetDevices"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"pointer\" (default), \"keyboard\" or \"all\"."
+        }
+      },
+      "type": "object"
+    },
+    "name": "reset_portal_session"
   },
   {
     "annotations": {
