@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.71] - 2026-12-15
+
 ### Fixed
 
 - Targeted screenshots on niri no longer fail when niri reports no usable window bounds, as niri 26.04 does for tiled windows. When no screenshot backend is forced, the `screenshot` tool and `screenshot_after="window"` capture the window by id through niri's `screenshot-window` action. That action also shows a desktop notification and replaces the clipboard, so the server saves the clipboard first and restores it when it still holds the captured PNG. Read-only `get_app_state` keeps refusing without bounds. Thanks to [@codelllc09](https://github.com/codelllc09) ([#559](https://github.com/agent-sh/computer-use-linux/pull/559)).
@@ -1380,7 +1382,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...HEAD
+[0.7.71]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...v0.7.71
 [0.7.70]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...v0.7.70
 [0.7.69]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.68...v0.7.69
 [0.7.68]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.67...v0.7.68
