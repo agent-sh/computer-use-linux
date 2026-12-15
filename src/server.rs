@@ -1509,6 +1509,81 @@ impl ComputerUseLinux {
         )
     }
 
+    /// Umbriel direct window capture: when the caller asks not to raise the
+    /// window (or it is hidden/unfocused) and `grim` is available, capture just
+    /// that window via `grim -T <id>` (`ext_foreign_toplevel_image_capture_source_manager_v1`
+    /// + `ext_image_copy_capture_manager_v1`) without raising or stealing focus.
+    /// Returns `None` to fall through to the regular capture path when the
+    /// window is already focused and visible (so desktop-crop coordinates stay
+    /// aligned with `window.bounds` for window-relative pointer input).
+    async fn umbriel_background_screenshot(
+        &self,
+        target: &WindowTarget,
+        params: &ScreenshotParams,
+    ) -> Option<Result<CallToolResult>> {
+        if !crate::windowing::backends::umbriel::is_umbriel_session()
+            || params.raise_window.unwrap_or(true)
+            || crate::screenshot_impl::screenshot_backend_forced()
+            || !crate::screenshot_impl::grim_available()
+        {
+            return None;
+        }
+        let windows = list_windows().await.ok()?;
+        let window = resolve_window_target(&windows, target).ok()?.clone();
+        if window.backend != crate::windowing::backends::umbriel::UMBRIEL_BACKEND
+            || (window.focused && !window.hidden && window.bounds.is_some())
+        {
+            return None;
+        }
+        let result = async {
+            let capture = crate::windowing::backends::umbriel::capture_window(&window).await?;
+            Ok(RawScreenshotCapture {
+                mime_type: "image/png".to_string(),
+                bytes: capture.png,
+                source: crate::windowing::backends::umbriel::UMBRIEL_WINDOW_SCREENSHOT_SOURCE
+                    .to_string(),
+                width: capture.width,
+                height: capture.height,
+            })
+        }
+        .await;
+        crate::screenshot_impl::record_capture_attempt(result.as_ref());
+        let raw = match result {
+            Ok(raw) => raw,
+            Err(error) => return Some(Err(error.context("targeted screenshot failed"))),
+        };
+        let options = params.screenshot_options();
+        let capture = match crate::screenshot_impl::run_image_task(move || {
+            prepare_screenshot_payload(raw, options)
+        })
+        .await
+        {
+            Ok(capture) => capture,
+            Err(error) => return Some(Err(error.context("screenshot resize failed"))),
+        };
+        let caption = serde_json::json!({
+            "width": capture.width,
+            "height": capture.height,
+            "coordinate_width": capture.coordinate_width,
+            "coordinate_height": capture.coordinate_height,
+            "scale": capture.scale,
+            "resized": capture.resized,
+            "bytes": capture.bytes,
+            "original_bytes": capture.original_bytes,
+            "max_bytes": capture.max_bytes,
+            "format": capture.format,
+            "quality": capture.quality,
+            "source": capture.source,
+            "cropped_to_window": true,
+            "window_title": window.title,
+            "window_raised": false,
+        });
+        Some(
+            self.screenshot_tool_result(capture, caption, params.screenshot_file_path.as_deref())
+                .await,
+        )
+    }
+
     /// The screenshot tool's result: the image and its JSON caption, or with
     /// screenshot_file_path only the caption, naming the saved file.
     async fn screenshot_tool_result(
@@ -1548,6 +1623,9 @@ impl ComputerUseLinux {
         let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
         if let (Some(target), false) = (target.as_ref(), params.full_screen.unwrap_or(false)) {
             if let Some(result) = self.hyprland_background_screenshot(target, &params).await {
+                return result;
+            }
+            if let Some(result) = self.umbriel_background_screenshot(target, &params).await {
                 return result;
             }
         }
