@@ -1346,7 +1346,7 @@ impl ComputerUseLinux {
 
     #[tool(
         name = "screenshot",
-        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; on niri, a target without usable bounds is captured through niri's screenshot-window action instead (which also copies the capture to the clipboard); outside Hyprland background mode and niri, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
+        description = "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; on niri with no forced screenshot backend, a target without usable bounds uses screenshot-window, which shows a desktop notification on every call and replaces the clipboard (restored only if it still contains the captured PNG); outside Hyprland background mode and niri, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4573,7 +4573,7 @@ impl ComputerUseLinux {
     }
 }
 
-const DEFAULT_SERVER_INSTRUCTIONS_BODY: &str = "Begin every turn that uses Computer Use by calling get_app_state. If diagnostics report disabled GNOME accessibility, call setup_accessibility before asking the user to retry. Use list_windows/focused_window before targeted keyboard input. If readiness reports can_query_windows or can_focus_windows false on GNOME, call setup_window_targeting to install the GNOME Shell extension, then ask the user to log out and back in if the setup report says a shell reload is required. This Linux backend captures size-bounded screenshots (pixelflux when configured, grim where the compositor implements wlr-screencopy, GNOME Shell, the XDG portal, native X11, gnome-screenshot), reads AT-SPI trees with action/value metadata, invokes native AT-SPI actions, sets AT-SPI values or editable text, lists and focuses compositor windows through registered Linux window backends when the session permits it, and attaches best-effort terminal tty/process metadata to terminal windows. Click, scroll and drag try pixelflux when configured, xdotool on native X11, the uinput pointer, the RemoteDesktop portal (an open portal session, or when ydotool is absent, on COSMIC, or when forced), then ydotool outside Wayland. On Wayland a point never goes through ydotool: without uinput or the portal a coordinate action is refused; a coordinate scroll sends the move and the wheel through the uinput pointer, and an untargeted scroll sends the wheel through ydotool, or the portal without its daemon. The uinput pointer is sized to the latest full screenshot; take a new one after the desktop size changes. type_text sends literal text through pixelflux when configured (an unreachable pixelflux falls through), KDE clipboard paste on Plasma Wayland (raw ydotool when Klipper cannot be read), wtype on compatible Wayland compositors, portal keysyms on other Wayland sessions, or xdotool on X11. Portal text startup or conversion failures return an error without replaying through ydotool. GNOME preflights the complete text against every configured keyboard layout group because the background reader cannot establish the active group; rejected text goes into the target's focused editable field through AT-SPI EditableText and must read back, and otherwise can use set_value on an editable field. With paste_fallback, GNOME tries AT-SPI first and uses portal clipboard paste when no AT-SPI edit is possible, restoring every offered clipboard MIME type and leaving any newer owner unchanged; paste success confirms dispatch only. Raw ydotool text is limited to printable ASCII, tab and newline, uses US physical key positions, and requires checking the resulting field contents under the active layout. Screenshot results include width/height for the returned image plus coordinate_width/coordinate_height and scale for desktop coordinate conversion; request more detail with max_width, max_height, max_bytes, format=jpeg, quality, or a smaller target/crop instead of relying on unbounded screenshots. Mutating tools (click, type_text, press_key, scroll, drag, perform_action, set_value, activate_window, move_window, resize_window) accept optional screenshot_after (true, \"screen\", or \"window\") with format/quality/scale/max_width/max_height/max_bytes, optional screenshot_file_path (an absolute path to a new file, stdio only, refused over HTTP) to save the screenshot there instead of returning image content, and optional include_tree=true to return post-action observation in the same tool call. A failed action returns no observation, except set_value with verified=false. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data. For element-targeted actions, prefer element_index from the latest get_app_state result; click, perform_action, and set_value can also use semantic role/name/text/states selectors when the target is unique. Pass that result's snapshot_id with the index or selector: each get_app_state or include_tree tree replaces the cached one, and a call naming a replaced snapshot is refused before any input. type_text and press_key accept optional window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd selectors and refuse targeted input if focus cannot be verified. After targeted keyboard input, results append focused-element feedback from AT-SPI (role, name, editable); type_text also warns when a concrete non-terminal focus is not editable. Exact window focus alone does not suppress a missing-focus warning; only a complete scoped tree containing window/menu chrome without content makes it informational. Terminals accept keyboard input without an EditableText interface. On Hyprland, wtype passes classified nonsecret text as one literal argument after -- to avoid stdin keymap-refresh corruption; that text is visible in process arguments, so confirmed password fields are rejected (use set_value), and terminals and ambiguous fields, with or without AT-SPI, use private stdin for at most 100 Unicode characters per call (split larger input or expose accessibility). Input classification has its own 1500 ms budget, independent of the 250 ms cosmetic indicator timeout. Other compatible compositors retain stdin. The wtype path rejects NUL and more than 131071 UTF-8 bytes before focus or indicators. X11 xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state; inspect the text before pressing Enter or submitting it. A successful type_text result through a keyboard backend confirms dispatch only and leaves field contents unverified; only the GNOME AT-SPI fallback reads the field back. Re-observe the target before retrying. Screenshot, keyboard and move/resize results warn when the target window is partly or fully off-screen; click, scroll and drag results warn when a coordinate is off the screenshot or between monitors (not through pixelflux, and not for KWin element clicks, which KWin maps onto an output). move_window and resize_window, which bring a window back on-screen, work only through the GNOME Shell extension or X11/EWMH (wmctrl). scroll accepts the same window targeting and relative coordinates as click; on both, a window target is raised and focused first, and nothing is sent when focus cannot be verified. get_app_state returns a compact readiness block and compact tree nodes (null, empty and default fields left out, actions listed by name) by default; pass verbose=true for the full diagnostics dump and full nodes. Pass interactive_only=true to get only nodes with an action, editable text or a value, plus headings, status/live regions, windows and dialogs; containers are collapsed and element_index values match the full tree. A title or window_id target narrows an app that exposes several windows under one AT-SPI application root (Chromium) to that window's subtree, keeping the app's popups and dialogs. Scope get_app_state with app_name_or_bundle_identifier or a window target (window_id, pid, app_id, wm_class, title); without one it returns the whole desktop AT-SPI tree, reports tree_scoped=false, and warns in message, which can flood context. accessibility_tree_truncated=true means the node, depth, read, or time budget stopped traversal with unread elements left; recover by scoping to a narrower app or window target and raising max_nodes or max_depth (hard caps 10000 and 64), not by lowering max_nodes. A compacted tree too large to return inline comes back as its leading nodes, with accessibility_tree_partial=true, plus accessibility_tree_spill.path (absent when the file could not be written), a private JSON file with the whole tree and the same element_index values; search that file instead of requesting the tree again, or page through it with get_tree_page when files are not readable. Electron apps with only window/menu chrome may need --force-renderer-accessibility to expose renderer content.";
+const DEFAULT_SERVER_INSTRUCTIONS_BODY: &str = "Begin every turn that uses Computer Use by calling get_app_state. If diagnostics report disabled GNOME accessibility, call setup_accessibility before asking the user to retry. Use list_windows/focused_window before targeted keyboard input. If readiness reports can_query_windows or can_focus_windows false on GNOME, call setup_window_targeting to install the GNOME Shell extension, then ask the user to log out and back in if the setup report says a shell reload is required. This Linux backend captures size-bounded screenshots (pixelflux when configured, grim where the compositor implements wlr-screencopy, GNOME Shell, the XDG portal, native X11, gnome-screenshot), reads AT-SPI trees with action/value metadata, invokes native AT-SPI actions, sets AT-SPI values or editable text, lists and focuses compositor windows through registered Linux window backends when the session permits it, and attaches best-effort terminal tty/process metadata to terminal windows. Click, scroll and drag try pixelflux when configured, xdotool on native X11, the uinput pointer, the RemoteDesktop portal (an open portal session, or when ydotool is absent, on COSMIC, or when forced), then ydotool outside Wayland. On Wayland a point never goes through ydotool: without uinput or the portal a coordinate action is refused; a coordinate scroll sends the move and the wheel through the uinput pointer, and an untargeted scroll sends the wheel through ydotool, or the portal without its daemon. The uinput pointer is sized to the latest full screenshot; take a new one after the desktop size changes. type_text sends literal text through pixelflux when configured (an unreachable pixelflux falls through), KDE clipboard paste on Plasma Wayland (raw ydotool when Klipper cannot be read), wtype on compatible Wayland compositors, portal keysyms on other Wayland sessions, or xdotool on X11. Portal text startup or conversion failures return an error without replaying through ydotool. GNOME preflights the complete text against every configured keyboard layout group because the background reader cannot establish the active group; rejected text goes into the target's focused editable field through AT-SPI EditableText and must read back, and otherwise can use set_value on an editable field. With paste_fallback, GNOME tries AT-SPI first and uses portal clipboard paste when no AT-SPI edit is possible, restoring every offered clipboard MIME type and leaving any newer owner unchanged; paste success confirms dispatch only. Raw ydotool text is limited to printable ASCII, tab and newline, uses US physical key positions, and requires checking the resulting field contents under the active layout. Screenshot results include width/height for the returned image plus coordinate_width/coordinate_height and scale for desktop coordinate conversion; request more detail with max_width, max_height, max_bytes, format=jpeg, quality, or a smaller target/crop instead of relying on unbounded screenshots. On niri with no forced screenshot backend, screenshot and screenshot_after=\"window\" can use screenshot-window when bounds are unavailable. This shows a desktop notification and replaces the clipboard, which is restored only if it still contains the captured PNG. Mutating tools (click, type_text, press_key, scroll, drag, perform_action, set_value, activate_window, move_window, resize_window) accept optional screenshot_after (true, \"screen\", or \"window\") with format/quality/scale/max_width/max_height/max_bytes, optional screenshot_file_path (an absolute path to a new file, stdio only, refused over HTTP) to save the screenshot there instead of returning image content, and optional include_tree=true to return post-action observation in the same tool call. A failed action returns no observation, except set_value with verified=false. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data. For element-targeted actions, prefer element_index from the latest get_app_state result; click, perform_action, and set_value can also use semantic role/name/text/states selectors when the target is unique. Pass that result's snapshot_id with the index or selector: each get_app_state or include_tree tree replaces the cached one, and a call naming a replaced snapshot is refused before any input. type_text and press_key accept optional window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd selectors and refuse targeted input if focus cannot be verified. After targeted keyboard input, results append focused-element feedback from AT-SPI (role, name, editable); type_text also warns when a concrete non-terminal focus is not editable. Exact window focus alone does not suppress a missing-focus warning; only a complete scoped tree containing window/menu chrome without content makes it informational. Terminals accept keyboard input without an EditableText interface. On Hyprland, wtype passes classified nonsecret text as one literal argument after -- to avoid stdin keymap-refresh corruption; that text is visible in process arguments, so confirmed password fields are rejected (use set_value), and terminals and ambiguous fields, with or without AT-SPI, use private stdin for at most 100 Unicode characters per call (split larger input or expose accessibility). Input classification has its own 1500 ms budget, independent of the 250 ms cosmetic indicator timeout. Other compatible compositors retain stdin. The wtype path rejects NUL and more than 131071 UTF-8 bytes before focus or indicators. X11 xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state; inspect the text before pressing Enter or submitting it. A successful type_text result through a keyboard backend confirms dispatch only and leaves field contents unverified; only the GNOME AT-SPI fallback reads the field back. Re-observe the target before retrying. Screenshot, keyboard and move/resize results warn when the target window is partly or fully off-screen; click, scroll and drag results warn when a coordinate is off the screenshot or between monitors (not through pixelflux, and not for KWin element clicks, which KWin maps onto an output). move_window and resize_window, which bring a window back on-screen, work only through the GNOME Shell extension or X11/EWMH (wmctrl). scroll accepts the same window targeting and relative coordinates as click; on both, a window target is raised and focused first, and nothing is sent when focus cannot be verified. get_app_state returns a compact readiness block and compact tree nodes (null, empty and default fields left out, actions listed by name) by default; pass verbose=true for the full diagnostics dump and full nodes. Pass interactive_only=true to get only nodes with an action, editable text or a value, plus headings, status/live regions, windows and dialogs; containers are collapsed and element_index values match the full tree. A title or window_id target narrows an app that exposes several windows under one AT-SPI application root (Chromium) to that window's subtree, keeping the app's popups and dialogs. Scope get_app_state with app_name_or_bundle_identifier or a window target (window_id, pid, app_id, wm_class, title); without one it returns the whole desktop AT-SPI tree, reports tree_scoped=false, and warns in message, which can flood context. accessibility_tree_truncated=true means the node, depth, read, or time budget stopped traversal with unread elements left; recover by scoping to a narrower app or window target and raising max_nodes or max_depth (hard caps 10000 and 64), not by lowering max_nodes. A compacted tree too large to return inline comes back as its leading nodes, with accessibility_tree_partial=true, plus accessibility_tree_spill.path (absent when the file could not be written), a private JSON file with the whole tree and the same element_index values; search that file instead of requesting the tree again, or page through it with get_tree_page when files are not readable. Electron apps with only window/menu chrome may need --force-renderer-accessibility to expose renderer content.";
 
 const REPL_ONLY_SERVER_INSTRUCTIONS: &str = "Control Linux desktop apps through the persistent desktop JavaScript REPL (`js` / `js_reset`). Start with `await desktop.getState()` or `const win = await desktop.window(titleOrApp)`. Use `win.summary()` for a compact interactive AT-SPI listing, `win.find(matcher)` / `win.clickAll(...)` / `win.waitFor(...)` / `win.type(...)` / `win.hotkey(...)` / `win.screenshot()` for multi-step workflows, `desktop.setupAccessibility()` / `desktop.setupWindowTargeting()` if diagnostics report missing setup, and `desktop.help()` for the full handle API. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data.";
 
@@ -5041,7 +5041,6 @@ impl ScreenshotAfter {
 
 fn optional_screenshot_after_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
-        "description": "Capture and return a post-action screenshot in the same result: true or \"screen\" captures the full desktop; \"window\" crops to the action's target window (or the focused window when untargeted); false or null disables capture.",
         "anyOf": [
             { "type": "boolean" },
             { "type": "string", "enum": ["window", "screen"] },
@@ -5055,6 +5054,8 @@ struct PostActionCaptureParams {
     /// Capture and return a post-action screenshot in the same result: `true` or
     /// `"screen"` captures the full desktop; `"window"` crops to the action's
     /// target window (or the focused window when untargeted); `false` disables capture.
+    /// On niri, the screenshot-window fallback shows a desktop notification
+    /// and replaces the clipboard. We restore it only if it still holds the captured PNG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "optional_screenshot_after_schema")]
     screenshot_after: Option<ScreenshotAfter>,
@@ -13325,15 +13326,27 @@ fn clip_capture_rect(
 /// The caption source for a window captured by niri's own action.
 const NIRI_WINDOW_SCREENSHOT_SOURCE: &str = "niri-screenshot-window";
 
-/// niri 26.04 leaves tiled window positions null; niri captures the window
-/// itself so targeted screenshots still work without a crop rectangle.
+/// Use actual bounds rather than the niri version. Even builds that report
+/// positions for visible tiles can omit them for off-screen tiles.
 fn niri_window_capture_applies(window: &WindowInfo) -> bool {
     window.backend == registry::NIRI_BACKEND
         && window.bounds.as_ref().and_then(window_crop_rect).is_none()
         && !crate::screenshot_impl::screenshot_backend_forced()
 }
 
+#[cfg(test)]
+static NIRI_CAPTURE_FIXTURE: std::sync::Mutex<Option<RawScreenshotCapture>> =
+    std::sync::Mutex::new(None);
+
 async fn capture_niri_window(window: &WindowInfo) -> Result<RawScreenshotCapture> {
+    #[cfg(test)]
+    if let Some(capture) = NIRI_CAPTURE_FIXTURE
+        .lock()
+        .ok()
+        .and_then(|fixture| fixture.clone())
+    {
+        return Ok(capture);
+    }
     let capture = crate::windowing::backends::niri::capture_window(window)
         .await
         .with_context(|| {
@@ -25507,6 +25520,15 @@ mod post_action_capture_tests {
             let properties = value["inputSchema"]["properties"]
                 .as_object()
                 .unwrap_or_else(|| panic!("{name} inputSchema.properties is not an object"));
+            let description = properties["screenshot_after"]["description"]
+                .as_str()
+                .unwrap();
+            for term in ["niri", "clipboard", "desktop notification"] {
+                assert!(
+                    description.contains(term),
+                    "{name} screenshot_after omits {term}"
+                );
+            }
             for prop in [
                 "screenshot_after",
                 "include_tree",
@@ -25670,6 +25692,103 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn niri_post_action_capture_marks_cropped_without_caching_the_window_size() {
+        let _env = crate::pixelflux::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous_backend = std::env::var_os("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND");
+        std::env::remove_var("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND");
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => {
+                        std::env::set_var("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND", value)
+                    }
+                    None => std::env::remove_var("COMPUTER_USE_LINUX_SCREENSHOT_BACKEND"),
+                }
+            }
+        }
+        let _restore_env = RestoreEnv(previous_backend);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (server, _) = super::tests::server_with_labelled_diagnostics(|| false, || false);
+            server.cache_desktop_size(111, 222);
+            let generation = server.capture_layout.lock().unwrap().generation;
+
+            let raw = RawScreenshotCapture {
+                mime_type: "image/png".to_string(),
+                bytes: solid_png(64, 48),
+                source: NIRI_WINDOW_SCREENSHOT_SOURCE.to_string(),
+                width: 64,
+                height: 48,
+            };
+            *super::NIRI_CAPTURE_FIXTURE.lock().unwrap() = Some(raw);
+            struct ClearFixture;
+            impl Drop for ClearFixture {
+                fn drop(&mut self) {
+                    *super::NIRI_CAPTURE_FIXTURE.lock().unwrap() = None;
+                }
+            }
+            let _clear_fixture = ClearFixture;
+
+            let window: WindowInfo = serde_json::from_value(serde_json::json!({
+                "window_id": 7,
+                "title": "Terminal",
+                "bounds": {"x": null, "y": null, "width": 600, "height": 400},
+                "focused": true,
+                "hidden": false,
+                "backend": crate::windowing::NIRI_BACKEND
+            }))
+            .unwrap();
+            let capture: PostActionCaptureParams =
+                serde_json::from_value(serde_json::json!({"screenshot_after": "window"})).unwrap();
+            let result = server
+                .finish_activate_window_output(
+                    ActivateWindowOutput {
+                        ok: true,
+                        implemented: true,
+                        backend: crate::windowing::NIRI_BACKEND.to_string(),
+                        focus: Some(WindowFocusResult {
+                            requested_window: window.clone(),
+                            focused_window: Some(window),
+                            exact_window_focused: true,
+                            app_focused: true,
+                            backend: crate::windowing::NIRI_BACKEND.to_string(),
+                            note: String::new(),
+                        }),
+                        error: None,
+                        permissions_hint: None,
+                        received: None,
+                    },
+                    &capture,
+                    &WindowTarget::default(),
+                )
+                .await
+                .unwrap();
+
+            let structured = result.structured_content.expect("structured content");
+            assert!(structured.get("screenshot_error").is_none(), "{structured}");
+            assert_eq!(
+                structured["screenshot"]["source"],
+                serde_json::json!(NIRI_WINDOW_SCREENSHOT_SOURCE)
+            );
+            assert_eq!(
+                structured["screenshot"]["cropped_to_window"],
+                serde_json::json!(true)
+            );
+            assert_eq!(structured["screenshot"]["width"], serde_json::json!(64));
+            assert_eq!(structured["screenshot"]["height"], serde_json::json!(48));
+            assert_eq!(*server.desktop_size.lock().unwrap(), Some((111, 222)));
+            assert_eq!(server.capture_layout.lock().unwrap().generation, generation);
+        });
     }
 
     #[tokio::test]
