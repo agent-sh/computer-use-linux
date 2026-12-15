@@ -1011,8 +1011,8 @@ impl ComputerUseLinux {
                 let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
                 if let Some(window) = window_context.as_ref() {
                     if let Some(capture) = self.hyprland_background_capture(window).await {
+                        screenshot_captured = Some(capture.is_ok());
                         let (raw, note) = capture?;
-                        screenshot_captured = Some(true);
                         capture_note = note;
                         return crate::screenshot_impl::run_image_task(move || {
                             prepare_screenshot_payload(raw, screenshot_options)
