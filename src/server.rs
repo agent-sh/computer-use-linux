@@ -2068,7 +2068,7 @@ impl ComputerUseLinux {
     #[tool(
         name = "click",
         output_schema = rmcp::handler::server::tool::schema_for_output::<ActionToolOutput>(),
-        description = "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling. Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+        description = "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling (toggle on a list, tree or table item selects or activates it, so those get a pointer click). Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -10337,8 +10337,8 @@ impl ComputerUseLinux {
         // (GTK3 X11 HiDPI, GTK4 zero-origin bounds). Ordinary activation does
         // not need a guessed scale when the target exposes its native action.
         if is_plain_left_click(params.button.as_deref(), params.click_count) {
-            if let Some(action) =
-                primary_action(&node.actions).filter(|action| click_equivalent_action(action))
+            if let Some(action) = primary_action(&node.actions)
+                .filter(|action| click_equivalent_action(&node, action))
             {
                 return Ok(ClickTarget::PrimaryAction {
                     object_ref: node.object_ref.clone(),
@@ -11465,11 +11465,18 @@ fn is_plain_left_click(button: Option<&str>, click_count: Option<u32>) -> bool {
     matches!(button.to_ascii_lowercase().as_str(), "left" | "primary") && click_count == 1
 }
 
-fn click_equivalent_action(action: &AccessibilityAction) -> bool {
-    matches!(
-        action.name.to_ascii_lowercase().as_str(),
-        "click" | "press" | "toggle"
-    )
+fn click_equivalent_action(node: &AccessibilityNode, action: &AccessibilityAction) -> bool {
+    match action.name.to_ascii_lowercase().as_str() {
+        "click" | "press" => true,
+        // On the items of a list, tree or table, Qt flips the selection and
+        // GTK 3 activates the row, also on checkable items: the application
+        // sees no click, and a check box is not checked.
+        "toggle" => !matches!(
+            node.role.as_str(),
+            "list item" | "tree item" | "table cell" | "cell"
+        ),
+        _ => false,
+    }
 }
 
 fn requested_or_primary_action(action: Option<&str>) -> &str {
@@ -20277,6 +20284,51 @@ esac
                     _ => panic!("unexpected click target"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn item_view_toggle_selects_and_does_not_replace_the_pointer() {
+        let backend = ComputerUseLinux::default();
+        for (role, states, pointer) in [
+            ("list item", vec![], true),
+            ("tree item", vec![], true),
+            ("table cell", vec![], true),
+            ("cell", vec![], true),
+            // Qt and GTK 3 check boxes in a list do not toggle either.
+            ("table cell", vec!["checkable".to_string()], true),
+            ("check box", vec![], false),
+            ("toggle button", vec![], false),
+        ] {
+            let mut node = node_with_actions(
+                7,
+                Some(Bounds {
+                    x: 10,
+                    y: 20,
+                    width: 20,
+                    height: 20,
+                }),
+                vec![AccessibilityAction {
+                    index: 0,
+                    name: "Toggle".into(),
+                    description: String::new(),
+                    keybinding: String::new(),
+                }],
+            );
+            node.role = role.to_string();
+            node.states = states;
+            backend.cache_nodes(&[node]);
+            let target = backend
+                .resolve_click_target(&ClickParams {
+                    element_index: Some(7),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                matches!(target, ClickTarget::ElementBounds { .. }),
+                pointer,
+                "{role}"
+            );
         }
     }
 
