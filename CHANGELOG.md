@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `click` and `scroll` with an `element_index` use the element's place on the screen on GNOME Wayland. They used the AT-SPI position, which is relative to the window (and always 0,0 in GTK 4), as a desktop position, and reported `ok: true`. With the GNOME Shell extension installed, the position now comes from the application's window that matches the element's AT-SPI window in size, or in size and title. The tools refuse, and send no pointer event, when no window or several match, when the window is minimized or on another workspace, when the element is in another window than the targeted one, and when the application does not show the element or no part of it is inside its window and the views that scroll it, and when the element is in a GTK 3 popover, whose content is not placed relative to the window. The workspace is only checked with the extension of this release. A window covered by another one is not detected. X11 applications keep their AT-SPI screen coordinates. GTK 3 and Chromium windows need the updated extension: run `setup_window_targeting` and log in again.
+- `click` on an item of a list, tree, table or combo box popup sends a pointer click in Qt and GTK 3. It invoked the item's `Toggle` action, which Qt uses to change the selection and GTK 3 to activate the row, so the application got no click, a combo box kept its value and a check box in a list stayed unchecked.
 
 ## [0.7.72] - 2026-12-15
 
