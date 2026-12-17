@@ -1,10 +1,10 @@
 use crate::atspi_tree::{
     accessibility_chrome_context, focused_element_summary_in_app, list_accessible_apps,
-    object_ref_application_pid, object_ref_owner_pid,
-    perform_action as invoke_accessibility_action, perform_named_action, probe_focused_element,
-    set_element_value, snapshot_accessibility_tree, AccessibilityAction, AccessibilityNode,
-    AccessibleAppSummary, Bounds, EditableTextSetOutcome, FocusProbe, FocusedElementSummary,
-    FocusedTextInsert, ValueSetInvocation,
+    object_ref_application_pid, object_ref_owner_pid, object_ref_scrolled_view_extents,
+    object_ref_window_extents, perform_action as invoke_accessibility_action, perform_named_action,
+    probe_focused_element, set_element_value, snapshot_accessibility_tree, AccessibilityAction,
+    AccessibilityNode, AccessibleAppSummary, Bounds, EditableTextSetOutcome, FocusProbe,
+    FocusedElementSummary, FocusedTextInsert, ValueSetInvocation,
 };
 use crate::diagnostics::{
     doctor_report, setup_accessibility_report, DoctorReport, ReadinessReport, SetupReport,
@@ -2390,6 +2390,7 @@ impl ComputerUseLinux {
         };
         let element_click = element_bounds.is_some();
         let global_point = matches!(&target, ClickTarget::ElementPoint { .. });
+        let mut element_mapped = false;
         let (x, y, kwin_click) = match target {
             ClickTarget::Coordinates(x, y) => (x, y, None),
             ClickTarget::ElementBounds { node, center }
@@ -2416,6 +2417,20 @@ impl ComputerUseLinux {
                             return self.kwin_element_click_failure(node.index, &message, received);
                         }
                     }
+                } else if !global_point && self.should_map_gnome_element(input_focus.as_ref()) {
+                    match self.map_gnome_element(&node, input_focus.as_ref()).await {
+                        Ok(None) => (center.0, center.1, None),
+                        Ok(Some(mapped)) => {
+                            portal_target_point = mapped.portal;
+                            element_mapped = true;
+                            (mapped.capture.0, mapped.capture.1, None)
+                        }
+                        Err(message) => {
+                            return Json(gnome_element_not_mapped(
+                                "click", node.index, &message, received,
+                            ));
+                        }
+                    }
                 } else if global_point {
                     return self.kwin_element_click_failure(
                         node.index,
@@ -2428,8 +2443,9 @@ impl ComputerUseLinux {
             }
             ClickTarget::PrimaryAction { .. } => unreachable!(),
         };
-        // An element centre that KWin did not map is in AT-SPI space, not capture pixels.
-        let click_point_source = if element_click && kwin_click.is_none() {
+        let element_mapped = element_mapped || kwin_click.is_some();
+        // An element centre that was not mapped is in AT-SPI space, not capture pixels.
+        let click_point_source = if element_click && !element_mapped {
             PortalPointSource::Element
         } else {
             PortalPointSource::Capture
@@ -2444,8 +2460,8 @@ impl ComputerUseLinux {
             .try_pixelflux_click(
                 x,
                 y,
-                // KWin already mapped the element into capture pixels.
-                element_click && kwin_click.is_none(),
+                // A mapped element is already in capture pixels.
+                element_click && !element_mapped,
                 element_bounds.as_ref(),
                 params.button.as_deref(),
                 params.click_count.unwrap_or(1),
@@ -3010,6 +3026,7 @@ impl ComputerUseLinux {
         let mut owner_target = ElementOwnerTarget::pid(params.pid);
         // Raise/focus the target window first (parity with click) so wheel
         // events land on the intended app.
+        let mut input_focus = None;
         let mut window_target = params.window_target();
         if params.relative == Some(true) && window_target.is_none() {
             return Json(ActionOutput {
@@ -3121,6 +3138,7 @@ impl ComputerUseLinux {
             if let Some(focus) = focus.as_ref() {
                 window_target = Some(portal_focus_target(target, &focus.requested_window));
             }
+            input_focus = focus;
         }
         if scroll_resolves_cached_element(&params) {
             if let Err(message) = self
@@ -3141,7 +3159,7 @@ impl ComputerUseLinux {
                 });
             }
         }
-        let target_point =
+        let mut target_point =
             match self.resolve_optional_target_point(params.x, params.y, params.element_index) {
                 Ok(point) => point,
                 Err(message) => {
@@ -3154,6 +3172,30 @@ impl ComputerUseLinux {
                     });
                 }
             };
+        let mut element_mapped = false;
+        if let Some(index) = params
+            .element_index
+            .filter(|_| scroll_resolves_cached_element(&params))
+        {
+            if let Some(node) = self
+                .cached_node(index)
+                .filter(|_| self.should_map_gnome_element(input_focus.as_ref()))
+            {
+                match self.map_gnome_element(&node, input_focus.as_ref()).await {
+                    Ok(None) => {}
+                    Ok(Some(mapped)) => {
+                        target_point = Some(mapped.capture);
+                        portal_target_point = mapped.portal;
+                        element_mapped = true;
+                    }
+                    Err(message) => {
+                        return Json(gnome_element_not_mapped(
+                            "scroll", index, &message, received,
+                        ));
+                    }
+                }
+            }
+        }
         let direction = match params.direction.to_ascii_lowercase().as_str() {
             "up" => ScrollDirection::Up,
             "down" => ScrollDirection::Down,
@@ -3179,15 +3221,19 @@ impl ComputerUseLinux {
             None => self.indicator.action("scroll").await,
         }
         let (dx, dy) = wheel_deltas(direction, units);
-        let scroll_point_source =
-            if params.x.zip(params.y).is_none() && params.element_index.is_some() {
-                PortalPointSource::Element
-            } else {
-                PortalPointSource::Capture
-            };
+        let scroll_point_source = if params.x.zip(params.y).is_none()
+            && params.element_index.is_some()
+            && !element_mapped
+        {
+            PortalPointSource::Element
+        } else {
+            PortalPointSource::Capture
+        };
         // Element centres are AT-SPI logical points; pixelflux wants capture pixels.
         let pixelflux_point = match (params.x.zip(params.y), params.element_index) {
-            (None, Some(index)) if crate::pixelflux::PixelfluxConfig::from_env().is_some() => {
+            (None, Some(index))
+                if !element_mapped && crate::pixelflux::PixelfluxConfig::from_env().is_some() =>
+            {
                 let bounds = self.cached_node_bounds(index);
                 match self.pixelflux_element_point(bounds.as_ref()).await {
                     Some(point) => Some(point),
@@ -10014,6 +10060,135 @@ impl ComputerUseLinux {
         )
     }
 
+    fn cached_node(&self, element_index: u32) -> Option<AccessibilityNode> {
+        let cached = self.last_snapshot.lock().ok()?;
+        cached
+            .nodes
+            .iter()
+            .find(|node| node.index == element_index)
+            .cloned()
+    }
+
+    /// Whether an element's extents have to be mapped from its window to the
+    /// desktop through the GNOME Shell extension.
+    fn should_map_gnome_element(&self, focus: Option<&WindowFocusResult>) -> bool {
+        let cached_backend = self
+            .last_snapshot
+            .lock()
+            .ok()
+            .and_then(|snapshot| snapshot.window_backend.clone());
+        gnome_element_mapping_required(
+            self.is_wayland_session(),
+            self.is_gnome_wayland_session(),
+            cached_backend.as_deref(),
+            focus.map(|focus| focus.requested_window.backend.as_str()),
+        )
+    }
+
+    /// Where an element is on a GNOME Wayland desktop. Wayland applications
+    /// only know positions inside their own window, so the window's place
+    /// comes from GNOME Shell. None for an X11 application, whose AT-SPI
+    /// screen coordinates hold.
+    async fn map_gnome_element(
+        &self,
+        node: &AccessibilityNode,
+        focus: Option<&WindowFocusResult>,
+    ) -> std::result::Result<Option<MappedElementPoint>, String> {
+        use crate::windowing::backends::gnome;
+
+        let (frame_node, snapshot_window, snapshot_backend) = {
+            let cached = self
+                .last_snapshot
+                .lock()
+                .map_err(|_| "cached accessibility snapshot is unavailable".to_string())?;
+            (
+                depth_one_ancestor(&cached.nodes, node)?.clone(),
+                cached.window_id,
+                cached.window_backend.clone(),
+            )
+        };
+        let windows = match gnome::extension_window_geometry().await {
+            Ok(Some(windows)) => windows,
+            // Nothing came from the extension, and it does not run.
+            Ok(None) if focus.is_none() && snapshot_backend.is_none() => return Ok(None),
+            Ok(None) => return Err("the GNOME Shell extension is not running".to_string()),
+            Err(error) => return Err(format!("could not read the GNOME Shell windows: {error:#}")),
+        };
+        let mut element_frame = gnome::ElementFrame {
+            size: (0, 0),
+            title: frame_node.name.clone(),
+            pid: object_ref_application_pid(&node.object_ref)
+                .await
+                .map_err(|error| format!("could not read the element's application: {error:#}"))?,
+            snapshot_window,
+        };
+        if gnome::is_x11_application(&windows, &element_frame) {
+            return Ok(None);
+        }
+        let frame = object_ref_window_extents(&frame_node.object_ref)
+            .await
+            .map_err(|error| format!("could not read the window's AT-SPI extents: {error:#}"))?;
+        element_frame.size = (frame.width, frame.height);
+        let placement =
+            gnome::place_frame(&windows, &element_frame).map_err(|error| format!("{error:#}"))?;
+        let gnome::FramePlacement::At { window_id, origin } = placement else {
+            return Ok(None);
+        };
+        if let Some(focused) = focus.map(|focus| focus.requested_window.window_id) {
+            if focused != window_id {
+                return Err(format!(
+                    "the element is in window_id {window_id}, not in the targeted window_id {focused}"
+                ));
+            }
+        }
+        let element = object_ref_window_extents(&node.object_ref)
+            .await
+            .map_err(|error| format!("could not read the element's AT-SPI extents: {error:#}"))?;
+        // Toolkits that do not show an element scrolled out of view say so.
+        let (_, states, _) = crate::atspi_tree::element_role_states_actions(&node.object_ref)
+            .await
+            .map_err(|error| format!("could not read the element's states: {error:#}"))?;
+        require_showing(&states)?;
+        let clips = object_ref_scrolled_view_extents(&node.object_ref)
+            .await
+            .map_err(|error| {
+                format!("could not read the extents of the element's scrolled views: {error:#}")
+            })?;
+        let clips = clips.ok_or_else(|| {
+            "the element is in a GTK 3 popover, which does not report where its content is in the window".to_string()
+        })?;
+        let point = point_in_frame_clipped(&frame, &element, &clips)?;
+        let surface = WindowInfo {
+            window_id,
+            title: None,
+            app_id: None,
+            wm_class: None,
+            pid: None,
+            bounds: Some(crate::windowing::WindowBounds {
+                x: Some(origin.0),
+                y: Some(origin.1),
+                width: frame.width as u32,
+                height: frame.height as u32,
+            }),
+            workspace: None,
+            focused: false,
+            hidden: false,
+            client_type: None,
+            backend: GNOME_SHELL_EXTENSION_BACKEND.to_string(),
+            terminal: None,
+        };
+        let map = self.window_coordinate_map(&surface).await?;
+        let (x, y, width, height) = map.full_capture_rect;
+        let capture = (
+            map_coordinate_between_rects(point.0, 0, frame.width as u32, x, width),
+            map_coordinate_between_rects(point.1, 0, frame.height as u32, y, height),
+        );
+        Ok(Some(MappedElementPoint {
+            capture,
+            portal: map.portal_point(capture.0, capture.1),
+        }))
+    }
+
     async fn prepare_kwin_element_click(
         &self,
         node: &AccessibilityNode,
@@ -10815,6 +10990,116 @@ impl PreparedKwinElementClick {
     fn portal_point(self) -> (i32, i32) {
         self.point.logical
     }
+}
+
+fn gnome_element_mapping_required(
+    is_wayland: bool,
+    is_gnome_wayland: bool,
+    cached_backend: Option<&str>,
+    explicit_backend: Option<&str>,
+) -> bool {
+    // Without the extension nothing reports where windows are.
+    is_wayland
+        && explicit_backend
+            .or(cached_backend)
+            .map_or(is_gnome_wayland, |backend| {
+                backend == GNOME_SHELL_EXTENSION_BACKEND
+            })
+}
+
+/// An element's centre in screenshot pixels and in the portal's logical space.
+#[derive(Debug, Clone, Copy)]
+struct MappedElementPoint {
+    capture: (i32, i32),
+    portal: Option<(i32, i32)>,
+}
+
+fn gnome_element_not_mapped(
+    action: &str,
+    element_index: u32,
+    detail: &str,
+    received: Option<serde_json::Value>,
+) -> ActionOutput {
+    ActionOutput {
+        ok: false,
+        implemented: true,
+        action: action.to_string(),
+        message: format!(
+            "{action} was not sent: could not place element_index {element_index} on the GNOME desktop: {detail}. No pointer event was emitted. Call get_app_state with the window_id and retry with the refreshed element_index, or pass screenshot x/y coordinates."
+        ),
+        received,
+    }
+}
+
+/// The top-level window node an element is in.
+fn depth_one_ancestor<'a>(
+    nodes: &'a [AccessibilityNode],
+    node: &'a AccessibilityNode,
+) -> std::result::Result<&'a AccessibilityNode, String> {
+    let mut current = node;
+    // A parent comes before its children, so the index has to go down.
+    while current.depth > 1 {
+        current = current
+            .parent_index
+            .filter(|index| *index < current.index)
+            .and_then(|index| nodes.iter().find(|candidate| candidate.index == index))
+            .ok_or_else(|| "cached element has no top-level window ancestor".to_string())?;
+    }
+    if current.depth == 1 {
+        Ok(current)
+    } else {
+        Err("cached element is not inside a top-level window".to_string())
+    }
+}
+
+fn require_showing(states: &[String]) -> std::result::Result<(), String> {
+    if states.iter().any(|state| state == "showing") {
+        Ok(())
+    } else {
+        Err("the application does not show the element; scroll it into view first".to_string())
+    }
+}
+
+/// The centre of the part of an element that is inside its window, measured
+/// from the window's corner.
+#[cfg(test)]
+fn point_in_frame(
+    frame: &crate::atspi_tree::Bounds,
+    element: &crate::atspi_tree::Bounds,
+) -> std::result::Result<(i32, i32), String> {
+    point_in_frame_clipped(frame, element, &[])
+}
+
+/// The centre of the part of an element that is inside its window and the
+/// views that scroll it, measured from the window's corner. All extents are
+/// in AT-SPI window coordinates.
+fn point_in_frame_clipped(
+    frame: &crate::atspi_tree::Bounds,
+    element: &crate::atspi_tree::Bounds,
+    clips: &[crate::atspi_tree::Bounds],
+) -> std::result::Result<(i32, i32), String> {
+    let span = |position: i32, size: i32| (position, position.saturating_add(size));
+    let mut x = span(element.x, element.width);
+    let mut y = span(element.y, element.height);
+    for clip in clips
+        .iter()
+        .filter(|clip| clip.width > 0 && clip.height > 0)
+        .chain(std::iter::once(frame))
+    {
+        let (cx, cy) = (span(clip.x, clip.width), span(clip.y, clip.height));
+        x = (x.0.max(cx.0), x.1.min(cx.1));
+        y = (y.0.max(cy.0), y.1.min(cy.1));
+    }
+    if x.0 >= x.1 || y.0 >= y.1 {
+        return Err(
+            "the element is outside its window or its scrolled view; scroll it into view first"
+                .to_string(),
+        );
+    }
+    Ok((
+        x.0 + (x.1 - x.0) / 2 - frame.x,
+        y.0 + (y.1 - y.0) / 2 - frame.y,
+    ))
 }
 
 fn kwin_element_adapter_required(
@@ -20128,6 +20413,100 @@ esac
             .cached_kwin_element_target(&nodes[2], (32, 16), false, Some(&app_only_focus))
             .unwrap_err();
         assert!(error.contains("not app-only focus"), "{error}");
+    }
+
+    #[test]
+    fn gnome_elements_are_mapped_in_the_window_they_belong_to() {
+        let backend = ComputerUseLinux::default();
+        let nodes = kwin_cached_element_nodes();
+        assert_eq!(depth_one_ancestor(&nodes, &nodes[2]).unwrap().index, 1);
+        assert_eq!(depth_one_ancestor(&nodes, &nodes[1]).unwrap().index, 1);
+        assert!(depth_one_ancestor(&nodes, &nodes[0]).is_err());
+        let mut orphan = nodes[2].clone();
+        orphan.parent_index = None;
+        assert!(depth_one_ancestor(&nodes, &orphan).is_err());
+        orphan.parent_index = Some(orphan.index);
+        assert!(depth_one_ancestor(&nodes, &orphan).is_err());
+        assert!(backend.cached_node(2).is_none());
+        backend.cache_snapshot_with_window(&nodes, Some(4242), None, Some(&kwin_window(42)));
+        assert_eq!(backend.cached_node(2).unwrap().index, 2);
+    }
+
+    #[test]
+    fn gnome_elements_are_mapped_when_the_extension_lists_the_windows() {
+        let extension = Some(GNOME_SHELL_EXTENSION_BACKEND);
+        let introspect = Some(GNOME_SHELL_INTROSPECT_BACKEND);
+        let kwin = Some(KWIN_BACKEND);
+        assert!(gnome_element_mapping_required(true, true, extension, None));
+        assert!(gnome_element_mapping_required(true, true, None, extension));
+        // A tree read without a window target names no backend.
+        assert!(gnome_element_mapping_required(true, true, None, None));
+        assert!(!gnome_element_mapping_required(true, false, None, None));
+        assert!(!gnome_element_mapping_required(
+            false, false, extension, None
+        ));
+        assert!(!gnome_element_mapping_required(true, true, extension, kwin));
+        assert!(!gnome_element_mapping_required(true, false, kwin, None));
+        assert!(!gnome_element_mapping_required(
+            true, true, introspect, None
+        ));
+    }
+
+    #[test]
+    fn gnome_elements_the_application_does_not_show_are_refused() {
+        let states = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(require_showing(&states(&["visible", "showing"])).is_ok());
+        let error = require_showing(&states(&["visible", "focusable"])).unwrap_err();
+        assert!(error.contains("scroll it into view"), "{error}");
+    }
+
+    #[test]
+    fn gnome_element_point_has_to_be_inside_the_window() {
+        let rect = |x, y, width, height| Bounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        let frame = rect(0, 0, 500, 700);
+        assert_eq!(
+            point_in_frame(&frame, &rect(0, 317, 500, 120)),
+            Ok((250, 377))
+        );
+        assert_eq!(
+            point_in_frame(&rect(10, 10, 500, 700), &rect(20, 30, 20, 20)),
+            Ok((20, 30))
+        );
+        // Larger than the window, or partly out of it: the visible part.
+        assert_eq!(
+            point_in_frame(&frame, &rect(0, 600, 500, 2000)),
+            Ok((250, 650))
+        );
+        assert_eq!(
+            point_in_frame(&frame, &rect(-100, 0, 120, 40)),
+            Ok((10, 20))
+        );
+        // A scrolled view hides what is out of it, inside the window too.
+        let view = [rect(0, 100, 500, 200)];
+        assert_eq!(
+            point_in_frame_clipped(&frame, &rect(0, 250, 500, 100), &view),
+            Ok((250, 275))
+        );
+        let error = point_in_frame_clipped(&frame, &rect(0, 400, 500, 40), &view).unwrap_err();
+        assert!(error.contains("scroll it into view"), "{error}");
+        for outside in [
+            rect(0, 900, 500, 40),
+            rect(-80, 0, 40, 40),
+            rect(500, 0, 2, 2),
+        ] {
+            let error = point_in_frame(&frame, &outside).unwrap_err();
+            assert!(error.contains("outside its window"), "{error}");
+        }
     }
 
     #[test]

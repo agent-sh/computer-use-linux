@@ -338,6 +338,8 @@ class WindowControlDBus extends GObject.Object {
 
         const app = Shell.WindowTracker.get_default().get_window_app(window);
         const rect = window.get_frame_rect();
+        // The whole surface, with the shadow a client draws around its frame.
+        const buffer = window.get_buffer_rect();
         const workspace = window.get_workspace?.();
 
         return {
@@ -352,7 +354,14 @@ class WindowControlDBus extends GObject.Object {
                 width: rect.width,
                 height: rect.height,
             } : null,
+            buffer_bounds: buffer ? {
+                x: buffer.x,
+                y: buffer.y,
+                width: buffer.width,
+                height: buffer.height,
+            } : null,
             workspace: workspace?.index?.() ?? null,
+            on_active_workspace: window.located_on_workspace?.(global.workspace_manager.get_active_workspace()) ?? true,
             focused: global.display.focus_window === window && !Main.overview.visible,
             hidden: window.minimized ?? false,
             client_type: clientTypeName(window.get_client_type?.()),
