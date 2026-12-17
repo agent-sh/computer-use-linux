@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On GNOME Wayland, the bundled Shell extension now serves `CaptureScreenshot`, and `screenshot` tries it first (source `gnome-extension`). It captures from inside the Shell, so it plays no shutter sound and shows no flash, and GNOME's `DBusSenderChecker` no longer denies it as it denies `org.gnome.Shell.Screenshot` for other callers. An absent or older extension falls through to the previous routes. Pin it with `COMPUTER_USE_LINUX_SCREENSHOT_BACKEND=gnome-extension`. An already-enabled extension needs `setup-window-targeting` and a new login to serve the method.
 
+### Fixed
+
+- `click` and `scroll` with an `element_index` use the element's place on the screen on GNOME Wayland. They used the AT-SPI position, which is relative to the window (and always 0,0 in GTK 4), as a desktop position, and reported `ok: true`. With the GNOME Shell extension installed, the position now comes from the application's window that matches the element's AT-SPI window in size, or in size and title. The tools refuse, and send no pointer event, when no window or several match, when the window is minimized or on another workspace, when the element is in another window than the targeted one, and when the application does not show the element or no part of it is inside its window and the views that scroll it, and when the element is in a GTK 3 popover, whose content is not placed relative to the window. The workspace is only checked with the extension of this release. A window covered by another one is not detected. X11 applications keep their AT-SPI screen coordinates. GTK 3 and Chromium windows need the updated extension: run `setup_window_targeting` and log in again.
+
 ## [0.7.72] - 2026-12-15
 
 ### Fixed
