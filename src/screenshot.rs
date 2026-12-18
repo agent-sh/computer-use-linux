@@ -303,6 +303,7 @@ const GRIM_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScreenshotBackend {
+    GnomeExtension,
     GnomeShell,
     Portal,
     X11,
@@ -315,6 +316,7 @@ enum ScreenshotBackend {
 impl ScreenshotBackend {
     fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "gnome-extension" | "gnome_extension" | "extension" => Some(Self::GnomeExtension),
             "gnome-shell" | "gnome_shell" | "shell" => Some(Self::GnomeShell),
             "portal" | "xdg-portal" | "xdg_portal" => Some(Self::Portal),
             "x11" | "x11-native" | "x11_native" | "xgetimage" => Some(Self::X11),
@@ -328,6 +330,7 @@ impl ScreenshotBackend {
 
     async fn capture(self) -> Result<RawScreenshotCapture> {
         match self {
+            Self::GnomeExtension => capture_with_gnome_extension().await,
             Self::GnomeShell => capture_with_gnome_shell().await,
             Self::Portal => capture_with_portal().await,
             Self::X11 => capture_with_x11().await,
@@ -496,6 +499,13 @@ async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
     // may be denied when the caller is not the focused app. Response code 2
     // can also indicate other portal failures. `gnome-screenshot` claims an
     // allowlisted bus name, so try it as the final fallback. See issue #20.
+    // The bundled GNOME Shell extension captures from inside the Shell: no
+    // shutter sound, no flash, and no DBusSenderChecker to reject the caller.
+    // Absent or outdated extension: fall through to the routes below.
+    let extension_error = match capture_with_gnome_extension().await {
+        Ok(capture) => return Ok(capture),
+        Err(error) => error,
+    };
     let gnome_error = match capture_with_gnome_shell().await {
         Ok(capture) => return Ok(capture),
         Err(error) => error,
@@ -523,7 +533,8 @@ async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
         .map(|error| format!("grim screenshot failed: {error:#}; "))
         .unwrap_or_default();
     Err(anyhow!(
-        "{dms_error}{grim_error}GNOME Shell screenshot failed: {gnome_error:#}; \
+        "{dms_error}{grim_error}GNOME extension screenshot failed: {extension_error:#}; \
+         GNOME Shell screenshot failed: {gnome_error:#}; \
          XDG portal screenshot failed: {portal_error:#}; \
          native X11 screenshot failed: {x11_error:#}; \
          gnome-screenshot fallback failed: {cli_error:#}"
@@ -644,7 +655,7 @@ fn forced_backend() -> Result<Option<ScreenshotBackend>> {
             ScreenshotBackend::parse(&value).map(Some).ok_or_else(|| {
                 anyhow!(
                     "{SCREENSHOT_BACKEND_ENV}={value:?} is not a recognized backend \
-                     (expected gnome-shell, portal, x11, gnome-screenshot, dms, grim, or pixelflux)"
+                     (expected gnome-extension, gnome-shell, portal, x11, gnome-screenshot, dms, grim, or pixelflux)"
                 )
             })
         }
@@ -740,6 +751,38 @@ pub fn prepare_screenshot_payload(
         format: options.format,
         quality: (options.format == ScreenshotOutputFormat::Jpeg).then_some(options.quality),
     })
+}
+
+async fn capture_with_gnome_extension() -> Result<RawScreenshotCapture> {
+    let connection = zbus::Connection::session()
+        .await
+        .context("failed to connect to session bus")?;
+    let proxy = crate::windowing::backends::gnome::verified_extension_proxy(&connection).await?;
+    let path = temp_png_path("gnome-extension");
+    let filename = path
+        .to_str()
+        .context("temporary screenshot path is not valid UTF-8")?;
+    let result: Result<(bool, String), _> = proxy.call("CaptureScreenshot", &(filename,)).await;
+    let (ok, message) = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            cleanup_gnome_requested_path(&path);
+            return Err(error).context(
+                "computer-use-linux GNOME Shell extension CaptureScreenshot call failed \
+                 (an extension that predates this method needs setup_window_targeting, then a new login)",
+            );
+        }
+    };
+    if !ok {
+        cleanup_gnome_requested_path(&path);
+        bail!("GNOME Shell extension screenshot failed: {message}");
+    }
+    read_png_as_capture(
+        path.clone(),
+        "gnome-extension",
+        ScreenshotCleanup::DeletePath(path),
+    )
+    .await
 }
 
 async fn capture_with_gnome_shell() -> Result<RawScreenshotCapture> {

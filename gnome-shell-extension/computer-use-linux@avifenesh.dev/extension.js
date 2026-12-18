@@ -59,6 +59,11 @@ const WINDOW_CONTROL_XML = `
     <method name="GetMonitorLayout">
       <arg name="json" type="s" direction="out"/>
     </method>
+    <method name="CaptureScreenshot">
+      <arg name="filename" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
   </interface>
 </node>
 `;
@@ -284,6 +289,39 @@ class WindowControlDBus extends GObject.Object {
             scale: monitor.geometry_scale ?? 1,
         }));
         this._returnJson(invocation, monitors);
+    }
+
+    // Captures the whole stage to `filename` with the Shell's own screenshot
+    // object. Unlike org.gnome.Shell.Screenshot (denied to other clients) and
+    // the XDG portal, it plays no shutter sound and shows no flash.
+    CaptureScreenshotAsync([filename], invocation) {
+        const reply = (ok, message) => invocation.return_value(
+            new GLib.Variant('(bs)', [ok, message]));
+        if (!GLib.path_is_absolute(filename)) {
+            reply(false, `Screenshot path must be absolute: ${filename}`);
+            return;
+        }
+        let stream = null;
+        try {
+            stream = Gio.File.new_for_path(filename).replace(
+                null, false, Gio.FileCreateFlags.NONE, null);
+            new Shell.Screenshot().screenshot(false, stream, (screenshot, result) => {
+                try {
+                    screenshot.screenshot_finish(result);
+                    stream.close(null);
+                    reply(true, filename);
+                } catch (error) {
+                    reply(false, `Screenshot failed: ${error.message}`);
+                }
+            });
+        } catch (error) {
+            try {
+                stream?.close(null);
+            } catch (_closeError) {
+                // The capture already failed; report that error.
+            }
+            reply(false, `Screenshot failed: ${error.message}`);
+        }
     }
 
     _withWindow(windowId, invocation, action) {
