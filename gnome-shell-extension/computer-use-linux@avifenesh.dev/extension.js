@@ -301,25 +301,38 @@ class WindowControlDBus extends GObject.Object {
             reply(false, `Screenshot path must be absolute: ${filename}`);
             return;
         }
-        let stream = null;
+        // PRIVATE makes the file owner-only from creation whatever the Shell's
+        // umask is, and create() fails when the path already exists, so the
+        // capture never overwrites or reuses another file.
+        let stream;
         try {
-            stream = Gio.File.new_for_path(filename).replace(
-                null, false, Gio.FileCreateFlags.NONE, null);
+            stream = Gio.File.new_for_path(filename).create(
+                Gio.FileCreateFlags.PRIVATE, null);
+        } catch (error) {
+            reply(false, `Screenshot failed: ${error.message}`);
+            return;
+        }
+        // Closing a closed stream is a no-op, so every failure path may call it.
+        const closeStream = () => {
+            try {
+                stream.close(null);
+            } catch (_closeError) {
+                // The capture already failed; report that error.
+            }
+        };
+        try {
             new Shell.Screenshot().screenshot(false, stream, (screenshot, result) => {
                 try {
                     screenshot.screenshot_finish(result);
                     stream.close(null);
                     reply(true, filename);
                 } catch (error) {
+                    closeStream();
                     reply(false, `Screenshot failed: ${error.message}`);
                 }
             });
         } catch (error) {
-            try {
-                stream?.close(null);
-            } catch (_closeError) {
-                // The capture already failed; report that error.
-            }
+            closeStream();
             reply(false, `Screenshot failed: ${error.message}`);
         }
     }
