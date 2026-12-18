@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Cursor, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -753,36 +753,90 @@ pub fn prepare_screenshot_payload(
     })
 }
 
+/// Private directory for the one PNG the GNOME Shell extension writes. The
+/// Shell is its own process, possibly in its own mount namespace, so the
+/// directory sits under `XDG_RUNTIME_DIR`, which the session shares with it,
+/// and not under a `/tmp` a sandbox may have made private. It is owner-only,
+/// and made before the request is sent: dropping it, including when the
+/// capture future is cancelled while the reply is pending, removes the file
+/// and the directory, so a late Shell write cannot recreate the PNG.
+struct ExtensionScreenshotDir(PathBuf);
+
+impl ExtensionScreenshotDir {
+    fn new() -> Result<Self> {
+        let fallback = std::env::temp_dir();
+        let fallback = if fallback.is_absolute() {
+            fallback
+        } else {
+            std::env::current_dir()?.join(fallback)
+        };
+        let base = extension_screenshot_base(std::env::var_os("XDG_RUNTIME_DIR"), fallback);
+        let suffix =
+            getrandom::u64().context("cannot pick a GNOME extension screenshot directory")?;
+        let dir = base.join(format!(
+            "cul-extension-shot-{}-{suffix:016x}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| {
+                format!(
+                    "failed to create GNOME extension screenshot directory {}",
+                    dir.display()
+                )
+            })?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("screen.png")
+    }
+}
+
+impl Drop for ExtensionScreenshotDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn extension_screenshot_base(runtime: Option<std::ffi::OsString>, fallback: PathBuf) -> PathBuf {
+    match runtime.map(PathBuf::from) {
+        Some(runtime) if runtime.is_absolute() => runtime,
+        _ => fallback,
+    }
+}
+
 async fn capture_with_gnome_extension() -> Result<RawScreenshotCapture> {
     let connection = zbus::Connection::session()
         .await
         .context("failed to connect to session bus")?;
     let proxy = crate::windowing::backends::gnome::verified_extension_proxy(&connection).await?;
-    let path = temp_png_path("gnome-extension");
+    // Owns the file from before the request: every return below, and the
+    // cancellation of this future, drops it and removes the capture.
+    let dir = ExtensionScreenshotDir::new()?;
+    let path = dir.path();
     let filename = path
         .to_str()
         .context("temporary screenshot path is not valid UTF-8")?;
-    let result: Result<(bool, String), _> = proxy.call("CaptureScreenshot", &(filename,)).await;
-    let (ok, message) = match result {
-        Ok(reply) => reply,
-        Err(error) => {
-            cleanup_gnome_requested_path(&path);
-            return Err(error).context(
-                "computer-use-linux GNOME Shell extension CaptureScreenshot call failed \
-                 (an extension that predates this method needs setup_window_targeting, then a new login)",
-            );
-        }
-    };
+    let (ok, message): (bool, String) = proxy
+        .call("CaptureScreenshot", &(filename,))
+        .await
+        .context(
+            "computer-use-linux GNOME Shell extension CaptureScreenshot call failed \
+             (an extension that predates this method needs setup_window_targeting, then a new login)",
+        )?;
     if !ok {
-        cleanup_gnome_requested_path(&path);
         bail!("GNOME Shell extension screenshot failed: {message}");
     }
-    read_png_as_capture(
+    let capture = read_png_as_capture(
         path.clone(),
         "gnome-extension",
         ScreenshotCleanup::DeletePath(path),
     )
-    .await
+    .await;
+    drop(dir);
+    capture
 }
 
 async fn capture_with_gnome_shell() -> Result<RawScreenshotCapture> {
@@ -1733,6 +1787,49 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn extension_screenshot_base_prefers_an_absolute_runtime_directory() {
+        let fallback = PathBuf::from("/tmp");
+        assert_eq!(
+            extension_screenshot_base(Some("/run/user/1000".into()), fallback.clone()),
+            PathBuf::from("/run/user/1000")
+        );
+        assert_eq!(
+            extension_screenshot_base(Some("relative".into()), fallback.clone()),
+            fallback
+        );
+        assert_eq!(extension_screenshot_base(None, fallback.clone()), fallback);
+    }
+
+    #[test]
+    fn extension_screenshot_dir_is_owner_only_and_removed_on_drop() {
+        let dir = ExtensionScreenshotDir::new().unwrap();
+        let root = dir.0.clone();
+        assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
+        fs::write(dir.path(), b"png").unwrap();
+        drop(dir);
+        assert!(!root.exists());
+    }
+
+    #[tokio::test]
+    async fn extension_screenshot_dir_is_removed_when_the_capture_is_cancelled() {
+        let dir = ExtensionScreenshotDir::new().unwrap();
+        let root = dir.0.clone();
+        let path = dir.path();
+        // A capture future parked on a pending reply, as the D-Bus call is.
+        let capture = tokio::spawn(async move {
+            let _owned = dir;
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        fs::write(&path, b"png").unwrap();
+        capture.abort();
+        let _ = capture.await;
+        assert!(!root.exists(), "cancelled capture left {}", root.display());
+        // A late Shell handler finds no directory to create the file in.
+        assert!(fs::File::create_new(&path).is_err());
     }
 
     #[test]
