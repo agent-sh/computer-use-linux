@@ -796,7 +796,32 @@ impl ExtensionScreenshotDir {
 
 impl Drop for ExtensionScreenshotDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        remove_private_dir(&self.0);
+    }
+}
+
+/// How long `remove_private_dir` keeps retrying a directory a late writer
+/// refilled.
+const PRIVATE_DIR_REMOVAL_WINDOW: Duration = Duration::from_secs(1);
+
+/// Removes `dir` and what it holds. A writer that creates its file after
+/// `remove_dir_all` scanned the directory but before the final `rmdir` makes
+/// the removal fail with `DirectoryNotEmpty`: retry until the directory is
+/// gone, so that file cannot outlive the capture. Once the directory is gone
+/// the writer has nowhere to create it again.
+fn remove_private_dir(dir: &Path) {
+    let deadline = std::time::Instant::now() + PRIVATE_DIR_REMOVAL_WINDOW;
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            Err(_) => return,
+        }
     }
 }
 
@@ -1811,6 +1836,33 @@ mod tests {
         fs::write(dir.path(), b"png").unwrap();
         drop(dir);
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn private_dir_removal_outlasts_a_writer_that_refills_the_directory() {
+        let dir = ExtensionScreenshotDir::new().unwrap();
+        let root = dir.0.clone();
+        let late = dir.path();
+        // A Shell handler that keeps creating files while the directory is
+        // being removed, as a write landing between the scan and the rmdir.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (root, stop) = (root.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut index = 0u32;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Fails once the directory is gone.
+                    let _ = fs::File::create_new(root.join(format!("late-{index}.png")));
+                    index = index.wrapping_add(1);
+                    std::thread::sleep(Duration::from_micros(50));
+                }
+            })
+        };
+        fs::write(&late, b"png").unwrap();
+        drop(dir);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(!root.exists(), "late writes left {}", root.display());
     }
 
     #[tokio::test]
