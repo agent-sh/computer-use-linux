@@ -38,7 +38,7 @@ const IDENTITY_OVERRIDES: [Option<&str>; 4] = [
 const SERVICE: &str = "dev.avifenesh.ComputerUseLinux.WindowControl";
 const OBJECT_PATH: &str = "/dev/avifenesh/ComputerUseLinux/WindowControl";
 /// Every method of the interface, with arguments.
-const CALLS: [(&str, &[&str]); 8] = [
+const CALLS: [(&str, &[&str]); 9] = [
     ("ListWindows", &[]),
     ("ActivateWindow", &["1"]),
     ("MoveWindow", &["1", "0", "0"]),
@@ -47,6 +47,10 @@ const CALLS: [(&str, &[&str]); 8] = [
     ("HideIndicator", &[]),
     ("GetIndicatorState", &[]),
     ("GetMonitorLayout", &[]),
+    (
+        "CaptureScreenshot",
+        &["/tmp/computer-use-linux-caller-test.png"],
+    ),
 ];
 
 fn program(name: &str) -> Option<PathBuf> {

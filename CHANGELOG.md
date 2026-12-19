@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- On GNOME Wayland, the bundled Shell extension now serves `CaptureScreenshot`, and `screenshot` tries it first (source `gnome-extension`). It captures from inside the Shell, so it plays no shutter sound and shows no flash, and GNOME's `DBusSenderChecker` no longer denies it as it denies `org.gnome.Shell.Screenshot` for other callers. An absent or older extension falls through to the previous routes. Pin it with `COMPUTER_USE_LINUX_SCREENSHOT_BACKEND=gnome-extension`. An already-enabled extension needs `setup-window-targeting` and a new login to serve the method.
+
 ## [0.7.72] - 2026-12-15
 
 ### Fixed
