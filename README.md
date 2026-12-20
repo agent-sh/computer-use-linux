@@ -138,7 +138,11 @@ Screenshot payloads are size-bounded by default before they are returned to the 
 
 For a plain left `click` by element index or selector, the element's first
 AT-SPI action takes precedence over bounds when it is `click`, `press`, or
-`toggle`. Entry `activate` and slider `jump` must be requested explicitly
+`toggle`. On GNOME Wayland, list items, tree items and table cells whose first
+action is `toggle` use a pointer click instead. Element pointer actions require
+the Shell extension to verify placement. Refresh `get_app_state` if the window
+title changes. Use `perform_action` to invoke `toggle` explicitly.
+Entry `activate` and slider `jump` must be requested explicitly
 with `perform_action`; they are never a substitute for a pointer click, even
 when bounds are missing.
 This avoids pointer conversion for GTK3 HiDPI

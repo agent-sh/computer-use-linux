@@ -2068,7 +2068,7 @@ impl ComputerUseLinux {
     #[tool(
         name = "click",
         output_schema = rmcp::handler::server::tool::schema_for_output::<ActionToolOutput>(),
-        description = "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling (toggle on a list, tree or table item selects or activates it, so those get a pointer click). Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+        description = "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling (on GNOME Wayland, list, tree and table items with toggle require a verified pointer location). Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -10096,7 +10096,7 @@ impl ComputerUseLinux {
     ) -> std::result::Result<Option<MappedElementPoint>, String> {
         use crate::windowing::backends::gnome;
 
-        let (frame_node, snapshot_window, snapshot_backend) = {
+        let (frame_node, snapshot_window) = {
             let cached = self
                 .last_snapshot
                 .lock()
@@ -10104,13 +10104,10 @@ impl ComputerUseLinux {
             (
                 depth_one_ancestor(&cached.nodes, node)?.clone(),
                 cached.window_id,
-                cached.window_backend.clone(),
             )
         };
         let windows = match gnome::extension_window_geometry().await {
             Ok(Some(windows)) => windows,
-            // Nothing came from the extension, and it does not run.
-            Ok(None) if focus.is_none() && snapshot_backend.is_none() => return Ok(None),
             Ok(None) => return Err("the GNOME Shell extension is not running".to_string()),
             Err(error) => return Err(format!("could not read the GNOME Shell windows: {error:#}")),
         };
@@ -10124,6 +10121,12 @@ impl ComputerUseLinux {
         };
         if gnome::is_x11_application(&windows, &element_frame) {
             return Ok(None);
+        }
+        let live_title = crate::atspi_tree_impl::current_frame_title(&frame_node.object_ref)
+            .await
+            .map_err(|err| format!("cannot verify window title: {err:#}"))?;
+        if live_title != element_frame.title {
+            return Err("the window title changed; refresh get_app_state".into());
         }
         let frame = object_ref_window_extents(&frame_node.object_ref)
             .await
@@ -10158,35 +10161,17 @@ impl ComputerUseLinux {
             "the element is in a GTK 3 popover, which does not report where its content is in the window".to_string()
         })?;
         let point = point_in_frame_clipped(&frame, &element, &clips)?;
-        let surface = WindowInfo {
-            window_id,
-            title: None,
-            app_id: None,
-            wm_class: None,
-            pid: None,
-            bounds: Some(crate::windowing::WindowBounds {
-                x: Some(origin.0),
-                y: Some(origin.1),
-                width: frame.width as u32,
-                height: frame.height as u32,
-            }),
-            workspace: None,
-            focused: false,
-            hidden: false,
-            client_type: None,
-            backend: GNOME_SHELL_EXTENSION_BACKEND.to_string(),
-            terminal: None,
-        };
-        let map = self.window_coordinate_map(&surface).await?;
-        let (x, y, width, height) = map.full_capture_rect;
-        let capture = (
-            map_coordinate_between_rects(point.0, 0, frame.width as u32, x, width),
-            map_coordinate_between_rects(point.1, 0, frame.height as u32, y, height),
-        );
-        Ok(Some(MappedElementPoint {
-            capture,
-            portal: map.portal_point(capture.0, capture.1),
-        }))
+        let (_, _, width, height) = self
+            .capture_space_rect()
+            .await
+            .ok_or("cannot determine capture dimensions")?;
+        let monitors = gnome::extension_monitor_layout()
+            .await
+            .map_err(|err| format!("cannot read monitor layout: {err:#}"))?
+            .into_iter()
+            .map(|m| (m.x, m.y, m.width, m.height))
+            .collect::<Vec<_>>();
+        map_visible_point(origin, point, &monitors, (width as u32, height as u32)).map(Some)
     }
 
     async fn prepare_kwin_element_click(
@@ -10337,9 +10322,9 @@ impl ComputerUseLinux {
         // (GTK3 X11 HiDPI, GTK4 zero-origin bounds). Ordinary activation does
         // not need a guessed scale when the target exposes its native action.
         if is_plain_left_click(params.button.as_deref(), params.click_count) {
-            if let Some(action) = primary_action(&node.actions)
-                .filter(|action| click_equivalent_action(&node, action))
-            {
+            if let Some(action) = primary_action(&node.actions).filter(|action| {
+                click_equivalent_action(&node, action, self.should_map_gnome_element(None))
+            }) {
                 return Ok(ClickTarget::PrimaryAction {
                     object_ref: node.object_ref.clone(),
                     action_name: Some(action.name.clone()),
@@ -10992,6 +10977,47 @@ impl PreparedKwinElementClick {
     }
 }
 
+fn map_visible_point(
+    origin: (i32, i32),
+    point: (i32, i32),
+    monitors: &[(i32, i32, i32, i32)],
+    size: (u32, u32),
+) -> std::result::Result<MappedElementPoint, String> {
+    let logical = (
+        origin.0.saturating_add(point.0),
+        origin.1.saturating_add(point.1),
+    );
+    let rectangles = monitor_rects_in_capture(monitors, size).ok_or("invalid monitor geometry")?;
+    if !monitors.iter().any(|&(x, y, w, h)| {
+        logical.0 >= x
+            && logical.0 < x.saturating_add(w)
+            && logical.1 >= y
+            && logical.1 < y.saturating_add(h)
+    }) {
+        return Err("element is outside the visible monitors".into());
+    }
+    let bounds = crate::windowing::WindowBounds {
+        x: Some(logical.0),
+        y: Some(logical.1),
+        width: 1,
+        height: 1,
+    };
+    let (x, y, _, _) = logical_window_crop_rect(&bounds, monitors, size.0, size.1)
+        .map_err(|err| err.to_string())?;
+    if x < 0
+        || y < 0
+        || x as u32 >= size.0
+        || y as u32 >= size.1
+        || !point_on_capture_monitor(&rectangles, x, y)
+    {
+        return Err("element is outside the captured monitors".into());
+    }
+    Ok(MappedElementPoint {
+        capture: (x, y),
+        portal: Some(logical),
+    })
+}
+
 fn gnome_element_mapping_required(
     is_wayland: bool,
     is_gnome_wayland: bool,
@@ -11003,7 +11029,10 @@ fn gnome_element_mapping_required(
         && explicit_backend
             .or(cached_backend)
             .map_or(is_gnome_wayland, |backend| {
-                backend == GNOME_SHELL_EXTENSION_BACKEND
+                matches!(
+                    backend,
+                    GNOME_SHELL_EXTENSION_BACKEND | GNOME_SHELL_INTROSPECT_BACKEND
+                )
             })
 }
 
@@ -11081,11 +11110,7 @@ fn point_in_frame_clipped(
     let span = |position: i32, size: i32| (position, position.saturating_add(size));
     let mut x = span(element.x, element.width);
     let mut y = span(element.y, element.height);
-    for clip in clips
-        .iter()
-        .filter(|clip| clip.width > 0 && clip.height > 0)
-        .chain(std::iter::once(frame))
-    {
+    for clip in clips.iter().chain(std::iter::once(frame)) {
         let (cx, cy) = (span(clip.x, clip.width), span(clip.y, clip.height));
         x = (x.0.max(cx.0), x.1.min(cx.1));
         y = (y.0.max(cy.0), y.1.min(cy.1));
@@ -11465,16 +11490,23 @@ fn is_plain_left_click(button: Option<&str>, click_count: Option<u32>) -> bool {
     matches!(button.to_ascii_lowercase().as_str(), "left" | "primary") && click_count == 1
 }
 
-fn click_equivalent_action(node: &AccessibilityNode, action: &AccessibilityAction) -> bool {
+fn click_equivalent_action(
+    node: &AccessibilityNode,
+    action: &AccessibilityAction,
+    gnome: bool,
+) -> bool {
     match action.name.to_ascii_lowercase().as_str() {
         "click" | "press" => true,
         // On the items of a list, tree or table, Qt flips the selection and
         // GTK 3 activates the row, also on checkable items: the application
         // sees no click, and a check box is not checked.
-        "toggle" => !matches!(
-            node.role.as_str(),
-            "list item" | "tree item" | "table cell" | "cell"
-        ),
+        "toggle" => {
+            !gnome
+                || !matches!(
+                    node.role.as_str(),
+                    "list item" | "tree item" | "table cell" | "cell"
+                )
+        }
         _ => false,
     }
 }
@@ -20289,7 +20321,6 @@ esac
 
     #[test]
     fn item_view_toggle_selects_and_does_not_replace_the_pointer() {
-        let backend = ComputerUseLinux::default();
         for (role, states, pointer) in [
             ("list item", vec![], true),
             ("tree item", vec![], true),
@@ -20317,19 +20348,22 @@ esac
             );
             node.role = role.to_string();
             node.states = states;
-            backend.cache_nodes(&[node]);
-            let target = backend
-                .resolve_click_target(&ClickParams {
-                    element_index: Some(7),
-                    ..Default::default()
-                })
-                .unwrap();
             assert_eq!(
-                matches!(target, ClickTarget::ElementBounds { .. }),
+                !click_equivalent_action(&node, &node.actions[0], true),
                 pointer,
                 "{role}"
             );
+            assert!(click_equivalent_action(&node, &node.actions[0], false));
         }
+    }
+
+    #[test]
+    fn gnome_refuses_offscreen_and_monitor_gaps() {
+        let monitors = [(0, 0, 500, 700), (700, 0, 500, 700)];
+        let check = |x| map_visible_point((x, 0), (70, 20), &monitors, (2400, 1400));
+        assert!(check(-400).is_err());
+        assert!(check(500).is_err());
+        assert_eq!(check(700).unwrap().capture, (1540, 40));
     }
 
     #[test]
@@ -20499,9 +20533,7 @@ esac
         ));
         assert!(!gnome_element_mapping_required(true, true, extension, kwin));
         assert!(!gnome_element_mapping_required(true, false, kwin, None));
-        assert!(!gnome_element_mapping_required(
-            true, true, introspect, None
-        ));
+        assert!(gnome_element_mapping_required(true, true, introspect, None));
     }
 
     #[test]
@@ -20544,6 +20576,10 @@ esac
             Ok((10, 20))
         );
         // A scrolled view hides what is out of it, inside the window too.
+        assert!(
+            point_in_frame_clipped(&frame, &rect(10, 400, 50, 30), &[rect(0, 100, 500, 0)])
+                .is_err()
+        );
         let view = [rect(0, 100, 500, 200)];
         assert_eq!(
             point_in_frame_clipped(&frame, &rect(0, 250, 500, 100), &view),

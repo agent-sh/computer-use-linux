@@ -294,10 +294,14 @@ fn owned_windows<'a>(
         return owned;
     }
     // The bus sees the proxy of a sandboxed application, not its process.
-    windows
+    let Some(pid) = windows
         .iter()
-        .filter(|window| Some(window.window_id) == frame.snapshot_window)
-        .collect()
+        .find(|w| Some(w.window_id) == frame.snapshot_window)
+        .and_then(|w| w.pid)
+    else {
+        return Vec::new();
+    };
+    windows.iter().filter(|w| w.pid == Some(pid)).collect()
 }
 
 /// X11 applications know their desktop position, so AT-SPI screen
@@ -340,9 +344,37 @@ pub(crate) fn place_frame(
             frame.size.1
         );
     }
-    // Fitting with or without decorations proves nothing either way.
-    if matches.len() > 1 && frame.title.is_some() {
-        matches.retain(|(window, _)| window.title == frame.title);
+    // A missing buffer rectangle can leave a different window as the only
+    // size match. Check identity across the entire application first.
+    if let Some(title) = frame
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        let title = title.to_lowercase();
+        let mut named = owned.iter().filter(|w| {
+            w.title.as_ref().is_some_and(|name| {
+                name.trim()
+                    .to_lowercase()
+                    .strip_prefix(&title)
+                    .is_some_and(|suffix| {
+                        suffix.is_empty()
+                            || suffix.starts_with(" (")
+                            || suffix.starts_with(" - ")
+                            || suffix.starts_with(" \u{2014} ")
+                    })
+            })
+        });
+        let Some(candidate) = named.next() else {
+            bail!("the window title changed; refresh get_app_state")
+        };
+        if named.next().is_some() {
+            bail!("the window title is ambiguous")
+        }
+        matches.retain(|(w, _)| w.window_id == candidate.window_id);
+    } else if owned.len() > 1 && owned.iter().any(|w| w.buffer_bounds.is_none()) {
+        bail!("window identity is ambiguous without a title or surface geometry")
     }
     let [(window, origin)] = matches.as_slice() else {
         bail!(
@@ -737,6 +769,45 @@ mod tests {
         assert!(place(&windows, element.clone()).is_err());
         element.title = Some("Window 2".to_string());
         assert_eq!(place(&windows, element).unwrap(), at(2, (0, 32)));
+    }
+
+    #[test]
+    fn proxy_pid_keeps_siblings() {
+        let mut f = frame((500, 700));
+        f.pid = Some(99);
+        f.snapshot_window = Some(1);
+        f.title = Some("Window 2".into());
+        let windows = [
+            window(1, [50, 100, 502, 740], None),
+            window(2, [900, 100, 500, 700], None),
+        ];
+        assert_eq!(place(&windows, f).unwrap(), at(2, (900, 100)));
+    }
+
+    #[test]
+    fn missing_surface_cannot_redirect_a_click() {
+        let mut f = frame((544, 744));
+        f.title = Some("Window 1".into());
+        assert!(place(
+            &[
+                window(1, [0, 0, 500, 700], None),
+                window(2, [900, 100, 544, 744], None)
+            ],
+            f
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn decorated_title_identifies_one_window() {
+        let mut f = frame((500, 700));
+        f.title = Some("Chromium".into());
+        let mut w = window(1, [0, 0, 500, 700], None);
+        w["title"] = "Chromium (Profile 1)".into();
+        assert_eq!(
+            place(&[w, window(2, [900, 0, 500, 700], None)], f).unwrap(),
+            at(1, (0, 0))
+        );
     }
 
     #[test]

@@ -203,7 +203,11 @@ for the snapshot.
 
 Plain left element/index/selector `click` invokes the element's first AT-SPI
 action instead of using toolkit bounds when that action is `click`, `press`, or
-`toggle`, avoiding coordinate conversion. This preference does not replace a coordinate click
+`toggle`. On GNOME Wayland, list items, tree items and table cells whose first
+action is `toggle` use a pointer click instead. Element pointer actions require
+the Shell extension to verify placement. Refresh `get_app_state` if the window
+title changes. Use `perform_action` to invoke `toggle` explicitly.
+This preference does not replace a coordinate click
 with an arbitrary action name. Explicit `x`/`y`, right clicks, and double/multiple
 clicks retain pointer semantics. Explicit coordinates default to raw screenshot
 pixels (`coordinate_space: "capture"`). On KDE Wayland, pass
