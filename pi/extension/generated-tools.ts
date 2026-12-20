@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.72";
-export const GENERATED_TOOL_CATALOG_HASH = "b986a4fdad70e3244b87edd663f1b4fee6932091c9f0b167e11aaf2d9195e7fe";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "61f1378055d14f6640e99cca57a17cd8c5f6e0d365bf3ad7d29ac1f7396f0bfc";
+export const GENERATED_TOOL_CATALOG_HASH = "3c1754e17fe9a0ddda4c7c23939958273a7ea95a5403ed81cad8bd23aabff08e";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d758c3bb4d2d5cabc7fa199cbc5ba6fbd16416c100e230a4c6332c26c15a204d";
 export const GENERATED_MCP_TOOLS =
 [
   {

@@ -296,7 +296,7 @@ impl ScreenshotPayloadOptions {
 }
 
 /// Environment variable forcing a single capture backend, skipping the
-/// fallback chain. Accepts `gnome-shell`, `portal`, `x11`, `gnome-screenshot`, `dms`, `grim`, or `pixelflux`.
+/// fallback chain. Accepts `gnome-extension`, `gnome-shell`, `portal`, `x11`, `gnome-screenshot`, `dms`, `grim`, or `pixelflux`.
 const SCREENSHOT_BACKEND_ENV: &str = "COMPUTER_USE_LINUX_SCREENSHOT_BACKEND";
 /// How long grim may take to answer; a hung capture must not block the tool.
 const GRIM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1816,7 +1816,7 @@ mod tests {
 
     #[test]
     fn extension_screenshot_base_prefers_an_absolute_runtime_directory() {
-        let fallback = PathBuf::from("/tmp");
+        let fallback = PathBuf::from("/fallback");
         assert_eq!(
             extension_screenshot_base(Some("/run/user/1000".into()), fallback.clone()),
             PathBuf::from("/run/user/1000")

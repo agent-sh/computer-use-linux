@@ -47,10 +47,7 @@ const CALLS: [(&str, &[&str]); 9] = [
     ("HideIndicator", &[]),
     ("GetIndicatorState", &[]),
     ("GetMonitorLayout", &[]),
-    (
-        "CaptureScreenshot",
-        &["/tmp/computer-use-linux-caller-test.png"],
-    ),
+    ("CaptureScreenshot", &["/nonexistent/capture.png"]),
 ];
 
 fn program(name: &str) -> Option<PathBuf> {

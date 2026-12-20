@@ -168,6 +168,7 @@ pub struct AccessibilityReport {
 pub struct WindowingReport {
     pub gnome_shell_introspect: Check,
     pub computer_use_linux_gnome_shell_extension: Check,
+    pub gnome_extension_screenshot: Check,
     pub cosmic_helper: Check,
     pub kwin: Check,
     pub hyprland: Check,
@@ -347,7 +348,7 @@ pub fn doctor_report() -> DoctorReport {
         &accessibility,
         &windowing,
         &input,
-        !screenshot_backends(&platform, &portals, &input).is_empty(),
+        !screenshot_backends(&platform, &windowing, &portals, &input).is_empty(),
     );
 
     let capabilities = capability_map_with_portal_keyboard(
@@ -447,7 +448,7 @@ fn capability_map_with_portal_keyboard(
         input_backends.push("portal".to_string());
     }
 
-    let screenshot_backends = screenshot_backends(platform, portals, input);
+    let screenshot_backends = screenshot_backends(platform, windowing, portals, input);
 
     let mut window_backends = Vec::new();
     let x11_available = windowing
@@ -997,6 +998,26 @@ fn windowing_report(platform: &PlatformReport) -> WindowingReport {
 
     WindowingReport {
         gnome_shell_introspect,
+        gnome_extension_screenshot: if computer_use_linux_gnome_shell_extension.ok {
+            let interface = crate::identity::DBUS_SERVICE;
+            let methods = command_check_with_session_bus(
+                "busctl",
+                &[
+                    "--user",
+                    "introspect",
+                    interface,
+                    crate::identity::DBUS_OBJECT_PATH,
+                    interface,
+                ],
+            );
+            if methods.ok && busctl_introspection_has_method(&methods.detail, "CaptureScreenshot") {
+                Check::ok("CaptureScreenshot available")
+            } else {
+                Check::fail("Could not verify CaptureScreenshot on the running extension")
+            }
+        } else {
+            Check::fail("GNOME Shell extension unavailable")
+        },
         computer_use_linux_gnome_shell_extension,
         cosmic_helper,
         kwin,
@@ -1066,7 +1087,7 @@ fn readiness_report(
         accessibility,
         windowing,
         input,
-        !screenshot_backends(platform, portals, input).is_empty(),
+        !screenshot_backends(platform, windowing, portals, input).is_empty(),
     )
 }
 
@@ -1074,6 +1095,7 @@ fn readiness_report(
 /// capability map and readiness read this list so they cannot disagree.
 fn screenshot_backends(
     platform: &PlatformReport,
+    windowing: &WindowingReport,
     portals: &PortalReport,
     input: &InputReport,
 ) -> Vec<String> {
@@ -1089,6 +1111,9 @@ fn screenshot_backends(
         && wtype_compatible_wayland_desktop(platform.xdg_current_desktop.as_deref())
     {
         backends.push("grim".to_string());
+    }
+    if windowing.gnome_extension_screenshot.ok {
+        backends.push("gnome-extension".to_string());
     }
     if platform.gnome_shell_version.ok {
         backends.push("gnome_shell".to_string());
@@ -2162,6 +2187,7 @@ pub(crate) mod tests {
             } else {
                 Check::fail("missing")
             },
+            gnome_extension_screenshot: Check::fail("missing"),
             cosmic_helper: Check::fail("missing"),
             kwin: Check::fail("not a KWin session"),
             hyprland: Check::fail("not a Hyprland session"),
@@ -2877,6 +2903,21 @@ pub(crate) mod tests {
             ScreenshotCaptureStatus::Unverified
         );
         assert!(readiness.blockers.is_empty());
+    }
+
+    #[test]
+    fn doctor_prefers_extension_only_when_capture_is_exported() {
+        let platform = platform_report();
+        let portals = portal_report(Check::fail("missing"));
+        let accessibility = accessibility_report(Check::ok("bus"), Check::ok("true"));
+        let mut windows = windowing_report(true, true);
+        let input = input_report(true);
+        let routes = |windows: &WindowingReport| {
+            capability_map(&platform, &portals, &accessibility, windows, &input).screenshot
+        };
+        assert_eq!(routes(&windows)[0], "gnome_shell");
+        windows.gnome_extension_screenshot = Check::ok("CaptureScreenshot");
+        assert_eq!(&routes(&windows)[..2], ["gnome-extension", "gnome_shell"]);
     }
 
     #[test]
