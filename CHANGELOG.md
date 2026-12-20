@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.73] - 2026-12-20
+
 ### Added
 
 - GNOME Wayland screenshots try the bundled Shell extension first. This route skips the shutter sound and flash. Choose it explicitly with `COMPUTER_USE_LINUX_SCREENSHOT_BACKEND=gnome-extension`. Automatic capture falls back to the existing routes on older installations. Thanks to [@Shuunen](https://github.com/Shuunen) ([#584](https://github.com/agent-sh/computer-use-linux/pull/584)).
@@ -1400,7 +1402,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...HEAD
+[0.7.73]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...v0.7.73
 [0.7.72]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...v0.7.72
 [0.7.71]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...v0.7.71
 [0.7.70]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.69...v0.7.70
