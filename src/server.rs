@@ -4541,9 +4541,13 @@ impl ComputerUseLinux {
                     ))
                 }
             };
+            let session_was_open = self.cached_portal_keyboard_session().is_some();
             match self.ensure_portal_keyboard_session().await {
                 Ok(Some(session)) => {
-                    let kde_focus = match self.focus_target_for_input(&portal_target).await {
+                    let kde_focus = match self
+                        .focus_for_portal_keyboard(&portal_target, focus.clone(), session_was_open)
+                        .await
+                    {
                         Ok(focus) => focus,
                         Err(message) => {
                             return Json(action_result("type_text", Err(message), received))

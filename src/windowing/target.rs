@@ -135,7 +135,8 @@ fn windows_of_same_app<'a>(
 /// Whether the focused window is `before` under a new title, on a backend whose
 /// window ids include the title. The caller knows that the app had one window
 /// then. It must have one now too: with more, the focused one may be a dialog
-/// that opened, or the parent of one that closed.
+/// that opened, or the parent of one that closed. A window that replaced the
+/// app's only one cannot be told from a rename here.
 fn only_renamed(before: &WindowInfo, windows: &[WindowInfo]) -> bool {
     let mut same_app = windows_of_same_app(before, windows);
     before.app_id.is_some()

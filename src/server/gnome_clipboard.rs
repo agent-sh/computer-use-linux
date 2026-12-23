@@ -137,9 +137,12 @@ impl ComputerUseLinux {
             *slot_guard = Some(session);
         }
 
-        // Always re-focus before pasting in case a first-time consent dialog
-        // or slow AT-SPI probe allowed focus to move.
-        let focus = match self.focus_target_for_input(portal_target).await {
+        // A first-time consent dialog may have taken the focus. Without one, a
+        // target that lost it is refused instead of raised.
+        let focus = match self
+            .focus_for_portal_keyboard(portal_target, focus.clone(), !need_new)
+            .await
+        {
             Ok(refreshed) => refreshed,
             Err(error) => {
                 return action_result_with_focus("type_text", Err(error), received, focus);
