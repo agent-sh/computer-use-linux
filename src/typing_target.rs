@@ -5,7 +5,7 @@
 //! field is which, so every agent had to work it out from names that change
 //! with the interface language.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -121,25 +121,28 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
     if fields.is_empty() {
         return None;
     }
-    // Every window keeps its own caret, so decide in the one in use.
-    let mut active = nodes
+    // Several windows can be in the tree. The caret and the active window should
+    // agree on the one in use. Chrome sometimes leaves "active" on a window that
+    // is no longer in front, so when they disagree nothing is certain.
+    let has_fields = |window: &u32| fields.iter().any(|field| field.window == *window);
+    let active: BTreeSet<u32> = nodes
         .iter()
         .filter(|node| node.states.iter().any(|state| state == "active"))
         .filter_map(|node| inside[&node.index].window)
-        .filter(|window| fields.iter().any(|field| field.window == *window));
-    let current = active
-        .next()
-        .or_else(|| {
-            let field = fields.iter().find(|field| field.focused)?;
-            Some(field.window)
-        })
-        .or_else(|| {
-            let window = fields[0].window;
-            fields
-                .iter()
-                .all(|field| field.window == window)
-                .then_some(window)
-        });
+        .filter(has_fields)
+        .collect();
+    let carets: BTreeSet<u32> = fields
+        .iter()
+        .filter(|field| field.focused)
+        .map(|field| field.window)
+        .collect();
+    let agreed: BTreeSet<u32> = match (carets.is_empty(), active.is_empty()) {
+        (false, false) => carets.intersection(&active).copied().collect(),
+        (false, true) => carets,
+        (true, false) => active,
+        (true, true) => fields.iter().map(|field| field.window).collect(),
+    };
+    let current = agreed.first().copied().filter(|_| agreed.len() == 1);
     let Some(current) = current else {
         return Some(TypingFields {
             target: None,
@@ -153,7 +156,16 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
         .iter()
         .filter(|node| {
             let at = &inside[&node.index];
-            is_page(node) && at.window == Some(current) && at.browser && at.page == Some(true)
+            // A frame in the page can be scrolled far above it.
+            let nested = node
+                .parent_index
+                .and_then(|parent| inside.get(&parent))
+                .is_some_and(|parent| parent.page.is_some());
+            is_page(node)
+                && !nested
+                && at.window == Some(current)
+                && at.browser
+                && at.page == Some(true)
         })
         .map(|node| node.bounds.as_ref().map_or(i32::MAX, |bounds| bounds.y))
         .min();
@@ -356,9 +368,23 @@ mod tests {
         nodes.push(node(33, Some(31), "entry", 300, FIELD));
         let got = found(&nodes);
         assert_eq!((got.target, got.address_bar), (Some(33), Some(32)));
+        // The caret is in one window and "active" is stuck on the other.
+        nodes[1].states.push("active".to_string());
         nodes[6].states.clear();
+        assert_eq!(found(&nodes).target, None);
+        nodes[1].states.pop();
+        assert_eq!(found(&nodes).target, Some(33));
+        // Neither says which window is in use.
         nodes[8].states = nodes[3].states.clone();
         assert_eq!(found(&nodes).target, None);
+    }
+
+    #[test]
+    fn a_frame_scrolled_away_does_not_hide_the_address_bar() {
+        let mut nodes = browser(IN_USE, &[FIELD]);
+        nodes.push(node(40, Some(1), "document web", -3000, ""));
+        let got = found(&nodes);
+        assert_eq!((got.target, got.address_bar), (Some(4), Some(2)));
     }
 
     #[test]
