@@ -1283,6 +1283,10 @@ impl ComputerUseLinux {
         }
         diagnostics.readiness.last_screenshot_capture =
             crate::screenshot_impl::last_capture_attempt();
+        // The interactive view leaves out containers, so read the whole tree.
+        let typing = crate::typing_target::typing_fields(
+            search_tree.as_deref().unwrap_or(&accessibility_tree),
+        );
         let snapshot_id = if accessibility_error.is_none() {
             // Record a pid only when the tree's roots were matched by it. An
             // explicit app-name filter can match another process when this pid
@@ -1405,6 +1409,7 @@ impl ComputerUseLinux {
             }),
             screenshot_error,
             snapshot_id,
+            typing,
             accessibility_tree: TreeNodes::new(Vec::new(), detail),
             accessibility_tree_raw_count,
             accessibility_tree_spill: None,
@@ -6402,6 +6407,10 @@ struct GetAppStateOutput {
     /// replaced is refused. Absent when the tree read failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_id: Option<String>,
+    /// Which field typed text belongs in: on a web page its own field, not the
+    /// address bar a new page leaves focused. Absent when no field takes text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    typing: Option<crate::typing_target::TypingFields>,
     /// Compacted tree, or its leading nodes when the whole tree is in
     /// `accessibility_tree_spill`. Nodes use the compact encoding (empty and
     /// default fields left out, actions by name) unless verbose=true.
@@ -17935,6 +17944,7 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
             screenshot: screenshot.map(ScreenshotSummary::from),
             screenshot_error: None,
             snapshot_id: None,
+            typing: None,
             accessibility_tree: TreeNodes::default(),
             accessibility_tree_spill: None,
             accessibility_tree_partial: false,

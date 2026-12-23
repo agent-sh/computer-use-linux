@@ -32,6 +32,7 @@ mod terminal;
 mod test_sockets;
 mod tree_encoding;
 mod tree_spill;
+mod typing_target;
 mod virtual_pen;
 mod windowing;
 mod windows;

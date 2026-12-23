@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `get_app_state` reports `typing`: the window's focused text field, a browser's address bar, the page's own fields, and `target`, the field that text belongs in when the request names none. A new page leaves the caret in the address bar, so agents typed page text into it. `target` is the page's only field then, and is absent when the page has several, so the agent chooses from `page_fields`. The rule uses positions, not names, so it works in every interface language.
+
 ## [0.7.73] - 2026-12-20
 
 ### Added
