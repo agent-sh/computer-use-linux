@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.74] - 2026-12-23
+
 ### Added
 
-- `get_app_state` reports `typing`: the focused text field, a browser's address bar, the page's own fields, and `target`, the field that text belongs in when the request names none. A new page leaves the caret in the address bar, so agents typed page text into it. `target` is then the page's only field. It is absent when the page has several or the tree was truncated, so the agent chooses from `page_fields`, and it is never the address bar or an unfocused password field.
+- `get_app_state` reports `typing`: the focused text field, a browser's address bar, the page's own fields, and `target`, the field that text belongs in when the request names none. A new page leaves the caret in the address bar, so agents typed page text into it. `target` is then the page's only field. It is absent when the page has several, when the tree was truncated, or when it is not clear which of several windows is in use, so the agent chooses from `page_fields`. It is never the address bar or an unfocused password field ([#594](https://github.com/agent-sh/computer-use-linux/pull/594)).
 
 ## [0.7.73] - 2026-12-20
 
@@ -1406,7 +1408,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...HEAD
+[0.7.74]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...v0.7.74
 [0.7.73]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...v0.7.73
 [0.7.72]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...v0.7.72
 [0.7.71]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.70...v0.7.71
