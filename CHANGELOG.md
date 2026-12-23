@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading the accessibility tree no longer crashes the web process of WebKitGTK apps on a page with HTML table headers. AT-SPI `GetRoleName` on a header cell aborts that process ([WebKit bug 327543](https://bugs.webkit.org/show_bug.cgi?id=327543)). The numeric role is now read first, and row and column headers are named from it without that call. In the tree the extra read is sent together with another one, so reading takes as long as before. An element whose numeric role cannot be read is reported as `unknown`. Thanks to [@slava-nikulin](https://github.com/slava-nikulin) ([#591](https://github.com/agent-sh/computer-use-linux/issues/591)).
+
 ## [0.7.74] - 2026-12-23
 
 ### Added

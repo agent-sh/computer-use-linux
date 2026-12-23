@@ -23341,6 +23341,10 @@ mod app_state_pid_scope_tests {
             &self.name
         }
 
+        fn get_role(&self) -> atspi::Role {
+            atspi::Role::Unknown
+        }
+
         fn get_role_name(&self) -> &str {
             self.role
         }
