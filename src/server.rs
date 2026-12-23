@@ -1286,6 +1286,7 @@ impl ComputerUseLinux {
         // The interactive view leaves out containers, so read the whole tree.
         let typing = crate::typing_target::typing_fields(
             search_tree.as_deref().unwrap_or(&accessibility_tree),
+            accessibility_tree_truncated,
         );
         let snapshot_id = if accessibility_error.is_none() {
             // Record a pid only when the tree's roots were matched by it. An
