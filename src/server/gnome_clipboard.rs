@@ -155,6 +155,7 @@ impl ComputerUseLinux {
         };
 
         let text = text.to_string();
+        let paste_focus = focus.clone();
         let portal_operation_guard = input_guard.clone();
         // Once clipboard mutation begins, run through restore even if this
         // call is cancelled, holding input, clipboard, and session locks until
@@ -169,6 +170,7 @@ impl ComputerUseLinux {
                     session,
                     &text,
                     paste_shortcut,
+                    paste_focus.as_ref(),
                     portal_operation_guard,
                 )
                 .await;
@@ -214,6 +216,7 @@ async fn run_gnome_clipboard_paste_text(
     session: &mut PortalClipboardSession,
     text: &str,
     paste_shortcut: KdeClipboardPasteShortcut,
+    focus: Option<&WindowFocusResult>,
     operation_guard: InputOperationGuard,
 ) -> GnomeClipboardPasteOutcome {
     let previous = match session.read_current_selection().await {
@@ -235,6 +238,15 @@ async fn run_gnome_clipboard_paste_text(
         return GnomeClipboardPasteOutcome {
             result: Err(format_replace_failure(&error, restore)),
             retire_session: true,
+        };
+    }
+
+    if let Err(message) = recheck_focus(focus).await {
+        let restore = restore_gnome_clipboard(session, &previous).await;
+        return GnomeClipboardPasteOutcome {
+            retire_session: matches!(restore, ClipboardRestoreOutcome::Failed(_))
+                || !session.is_valid(),
+            result: format_paste_outcome(Err(message), restore),
         };
     }
 
@@ -459,6 +471,7 @@ mod tests {
             &mut session,
             "你好！这是一段测试文字。",
             KdeClipboardPasteShortcut::Standard,
+            None,
             InputOperationGuard::new(Arc::clone(&lock).lock_owned().await),
         )
         .await
@@ -471,6 +484,7 @@ mod tests {
             &mut session,
             "第二段",
             KdeClipboardPasteShortcut::Standard,
+            None,
             InputOperationGuard::new(Arc::clone(&lock).lock_owned().await),
         )
         .await

@@ -1,8 +1,9 @@
+use crate::windowing::backends::x11;
 use crate::windowing::registry::{self, WINDOW_PERMISSION_HINT};
 use crate::windowing::types::{WindowFocusResult, WindowInfo, WindowTarget};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::future::Future;
-use tokio::time::{sleep_until, timeout_at, Duration, Instant};
+use tokio::time::{sleep_until, timeout, timeout_at, Duration, Instant};
 
 /// How long focus may take to land, for example across a workspace switch.
 const FOCUS_VERIFY_TRANSITION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -75,6 +76,36 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
             "Computer Use activated the requested window through the available window backend, then verified focus through a fresh window query."
         }.to_string(),
     })
+}
+
+/// Check, right before input goes out, that the window `focus` verified still
+/// has the focus. This only asks: focusing the target again would raise it over
+/// whatever took the focus. An open popup or menu is not a focused window of
+/// its own, so its window still passes.
+pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
+    let verified = focus.focused_window.as_ref().map(|window| window.window_id);
+    // Listing X11 windows takes several commands, the active one takes one.
+    if focus.backend == registry::X11_BACKEND
+        && verified.is_some()
+        && x11::active_window_id().await? == verified
+    {
+        return Ok(());
+    }
+    let focused = timeout(
+        FOCUS_VERIFY_QUERY_TIMEOUT,
+        registry::focused_window_for_backend(&focus.backend),
+    )
+    .await
+    .context("the focused-window query timed out")??;
+    match focused {
+        Some(window) if Some(window.window_id) == verified => Ok(()),
+        Some(window) => bail!(
+            "window_id {} {:?} has the focus now",
+            window.window_id,
+            window.title.as_deref().unwrap_or_default()
+        ),
+        None => bail!("no window has the focus now"),
+    }
 }
 
 pub(crate) fn ensure_backend_can_focus_target(
