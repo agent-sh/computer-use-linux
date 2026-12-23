@@ -4073,9 +4073,13 @@ impl ComputerUseLinux {
                     ))
                 }
             };
+            let session_was_open = self.cached_portal_keyboard_session().is_some();
             match self.ensure_portal_keyboard_session().await {
                 Ok(Some(session)) => {
-                    let focus = match self.focus_target_for_input(&portal_target).await {
+                    let focus = match self
+                        .focus_for_portal_keyboard(&portal_target, focus, session_was_open)
+                        .await
+                    {
                         Ok(focus) => focus,
                         Err(message) => {
                             return Json(action_result("press_key", Err(message), received))
@@ -4666,6 +4670,7 @@ impl ComputerUseLinux {
                         return Err(message);
                     }
                 }
+                let session_was_open = self.cached_portal_keyboard_session().is_some();
                 let session = self
                     .ensure_portal_keyboard_session()
                     .await
@@ -4673,7 +4678,9 @@ impl ComputerUseLinux {
                     .ok_or_else(|| {
                         "Portal keyboard input is unavailable; no text was sent.".to_string()
                     })?;
-                focus = self.focus_target_for_input(&portal_target).await?;
+                focus = self
+                    .focus_for_portal_keyboard(&portal_target, focus.clone(), session_was_open)
+                    .await?;
                 type_text_with_keysyms(
                     &session,
                     &keysyms,
@@ -7729,6 +7736,23 @@ impl ComputerUseLinux {
             );
         }
         Ok(target)
+    }
+
+    /// The focus portal keyboard input goes to. A session opened by this call
+    /// may have shown a consent dialog, so the target is focused again. With a
+    /// session that was already open nothing of ours took the focus, and a
+    /// target that lost it is refused instead of raised.
+    async fn focus_for_portal_keyboard(
+        &self,
+        target: &WindowTarget,
+        focus: Option<WindowFocusResult>,
+        session_was_open: bool,
+    ) -> std::result::Result<Option<WindowFocusResult>, String> {
+        if session_was_open && focus.is_some() {
+            recheck_focus(focus.as_ref()).await?;
+            return Ok(focus);
+        }
+        self.focus_target_for_input(target).await
     }
 
     async fn ensure_portal_keyboard_session(&self) -> Result<Option<PortalKeyboardSession>> {
