@@ -11971,6 +11971,11 @@ fn should_keep_accessibility_node(node: &AccessibilityNode) -> bool {
         return true;
     }
 
+    // Marks where a page begins, also when it has no title: typing_target needs it.
+    if crate::typing_target::is_page(node) {
+        return true;
+    }
+
     matches!(
         node.role.as_str(),
         "page tab" | "menu item" | "menu" | "list item" | "tree item"
@@ -19613,6 +19618,27 @@ esac
             named_action(0, "doDefault"),
             named_action(1, "showContextMenu"),
         ]
+    }
+
+    #[test]
+    fn compaction_keeps_a_page_without_a_title() {
+        let page = AccessibilityNode {
+            index: 7,
+            parent_index: None,
+            depth: 9,
+            object_ref: ":1.1/7".to_string(),
+            role: "document web".to_string(),
+            name: None,
+            description: None,
+            child_count: 1,
+            bounds: None,
+            states: Vec::new(),
+            actions: Vec::new(),
+            value: None,
+            text: None,
+            supports_editable_text: false,
+        };
+        assert_eq!(compact_accessibility_tree(vec![page]).len(), 1);
     }
 
     #[test]

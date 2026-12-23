@@ -46,10 +46,14 @@ const BROWSERS: &[&str] = &[
     "librewolf",
     "epiphany",
     "zen",
+    // Firefox Nightly and Tor Browser name themselves so.
+    "nightly",
+    "tor",
 ];
 
 struct Field {
     index: u32,
+    window: u32,
     in_page: bool,
     focused: bool,
     password: bool,
@@ -59,8 +63,11 @@ struct Field {
 /// What a node passes on to its children.
 #[derive(Clone, Copy, Default)]
 struct Inside {
-    /// In a web page, and whether that page is on screen: Firefox lists the
-    /// pages of hidden tabs too.
+    /// The top-level window. One application root can hold several.
+    window: Option<u32>,
+    browser: bool,
+    /// In a web page, and whether its tab is on screen: Firefox lists the
+    /// pages of hidden tabs too. Frames inside a page follow the page.
     page: Option<bool>,
     /// In an editable node. The blocks of an editor are part of that editor.
     editor: bool,
@@ -77,27 +84,33 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
             .parent_index
             .and_then(|parent| inside.get(&parent).copied())
             .unwrap_or_default();
-        // WebKitGTK leaves the role name empty, so its roles read as AT-SPI enum names.
-        let page = if matches!(node.role.as_str(), "document web" | "DocumentWeb") {
-            Some(has("showing") && up.page != Some(false))
+        let page = if is_page(node) {
+            up.page.or_else(|| Some(has("showing")))
         } else {
             up.page
         };
         let editable = has("editable");
+        let application = matches!(node.role.as_str(), "application" | "Application");
+        let window = up.window.or((!application).then_some(node.index));
+        let browser = up.browser || (application && is_browser(node.name.as_deref()));
         inside.insert(
             node.index,
             Inside {
+                window,
+                browser,
                 page,
                 editor: up.editor || editable,
             },
         );
+        // A widget in an editor can hold a field of its own.
         if editable
-            && !up.editor
+            && (!up.editor || has("focused"))
             && (has("sensitive") || has("enabled"))
             && page.unwrap_or_else(|| has("showing"))
         {
             fields.push(Field {
                 index: node.index,
+                window: window.unwrap_or(node.index),
                 in_page: page.is_some(),
                 focused: has("focused"),
                 password: matches!(node.role.as_str(), "password text" | "PasswordText"),
@@ -108,24 +121,55 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
     if fields.is_empty() {
         return None;
     }
-    let browser = nodes
+    // Every window keeps its own caret, so decide in the one in use.
+    let mut active = nodes
         .iter()
-        .filter(|node| matches!(node.role.as_str(), "application" | "Application"))
-        .filter_map(|node| node.name.as_deref())
-        .any(|name| {
-            name.to_lowercase()
-                .split(|letter: char| !letter.is_alphanumeric())
-                .any(|word| BROWSERS.contains(&word))
+        .filter(|node| node.states.iter().any(|state| state == "active"))
+        .filter_map(|node| inside[&node.index].window)
+        .filter(|window| fields.iter().any(|field| field.window == *window));
+    let current = active
+        .next()
+        .or_else(|| {
+            let field = fields.iter().find(|field| field.focused)?;
+            Some(field.window)
+        })
+        .or_else(|| {
+            let window = fields[0].window;
+            fields
+                .iter()
+                .all(|field| field.window == window)
+                .then_some(window)
         });
-    // The highest field outside the page. Find bars sit lower.
-    let address_bar = fields
+    let Some(current) = current else {
+        return Some(TypingFields {
+            target: None,
+            focused: None,
+            address_bar: None,
+            page_fields: page_fields(&fields),
+        });
+    };
+    fields.retain(|field| field.window == current);
+    let page_top = nodes
         .iter()
-        .filter(|field| browser && !field.in_page && inside.values().any(|at| at.page.is_some()))
-        .min_by_key(|field| field.top)
-        .map(|field| field.index);
+        .filter(|node| {
+            let at = &inside[&node.index];
+            is_page(node) && at.window == Some(current) && at.browser && at.page == Some(true)
+        })
+        .map(|node| node.bounds.as_ref().map_or(i32::MAX, |bounds| bounds.y))
+        .min();
+    // The highest field, and above the page. A find bar lies over the page or
+    // below it, and is all there is when full screen hides the address bar.
+    let address_bar = page_top.and_then(|page_top| {
+        fields
+            .iter()
+            .filter(|field| !field.in_page && (field.top < page_top || field.top == i32::MAX))
+            .min_by_key(|field| field.top)
+            .map(|field| field.index)
+    });
+    // A field inside an editor wins over the editor around it.
     let focused = fields
         .iter()
-        .find(|field| field.focused)
+        .rfind(|field| field.focused)
         .map(|field| field.index);
     let target = focused.filter(|_| focused != address_bar).or_else(|| {
         let mut open = fields
@@ -140,12 +184,25 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
         target,
         focused,
         address_bar,
-        page_fields: fields
-            .iter()
-            .filter(|field| field.in_page)
-            .map(|field| field.index)
-            .collect(),
+        page_fields: page_fields(&fields),
     })
+}
+
+/// WebKitGTK leaves the role name empty, so its roles read as AT-SPI enum names.
+pub(crate) fn is_page(node: &AccessibilityNode) -> bool {
+    matches!(node.role.as_str(), "document web" | "DocumentWeb")
+}
+
+fn page_fields(fields: &[Field]) -> Vec<u32> {
+    let in_page = fields.iter().filter(|field| field.in_page);
+    in_page.map(|field| field.index).collect()
+}
+
+fn is_browser(name: Option<&str>) -> bool {
+    name.unwrap_or_default()
+        .to_lowercase()
+        .split(|letter: char| !letter.is_alphanumeric())
+        .any(|word| BROWSERS.contains(&word))
 }
 
 #[cfg(test)]
@@ -187,12 +244,13 @@ mod tests {
     const IN_USE: &str = "editable sensitive showing focused";
     const BELOW: &str = "editable sensitive";
 
-    /// Application 0, page 1, address bar 2, a section 3, then the page's fields from 4.
+    /// Application 0, window 20, page 1, address bar 2, a section 3, then the page's fields from 4.
     fn browser(bar: &str, fields: &[&str]) -> Vec<AccessibilityNode> {
         let mut nodes = vec![
             node(0, None, "application", 0, ""),
-            node(1, Some(0), "document web", 90, "showing focused"),
-            node(2, Some(0), "entry", 60, bar),
+            node(20, Some(0), "frame", 0, "showing"),
+            node(1, Some(20), "document web", 90, "showing focused"),
+            node(2, Some(20), "entry", 60, bar),
             node(3, Some(1), "section", 100, "showing"),
         ];
         for (at, states) in fields.iter().enumerate() {
@@ -240,9 +298,13 @@ mod tests {
         assert_eq!(found(&browser(FIELD, &[FIELD, IN_USE])).target, Some(5));
         // A find bar is outside the page too, below the address bar.
         let mut nodes = browser(FIELD, &[FIELD]);
-        nodes.push(node(9, Some(0), "entry", 95, IN_USE));
+        nodes.push(node(9, Some(20), "entry", 95, IN_USE));
         let got = found(&nodes);
         assert_eq!((got.target, got.address_bar), (Some(9), Some(2)));
+        // Full screen hides the address bar.
+        nodes[3].states.clear();
+        let got = found(&nodes);
+        assert_eq!((got.target, got.address_bar), (Some(9), None));
     }
 
     #[test]
@@ -250,7 +312,7 @@ mod tests {
         let got = found(&browser(IN_USE, &["editable showing", FIELD]));
         assert_eq!((got.target, got.page_fields), (Some(5), vec![5]));
         let mut nodes = browser(IN_USE, &[FIELD]);
-        nodes.push(node(7, Some(0), "document web", 90, ""));
+        nodes.push(node(7, Some(20), "document web", 90, ""));
         nodes.push(node(8, Some(7), "entry", 200, BELOW));
         assert_eq!(found(&nodes).page_fields, [4]);
     }
@@ -258,7 +320,7 @@ mod tests {
     #[test]
     fn an_unfocused_password_field_is_not_a_target() {
         let mut nodes = browser(IN_USE, &[FIELD]);
-        nodes[4].role = "password text".to_string();
+        nodes[5].role = "password text".to_string();
         let got = found(&nodes);
         assert_eq!((got.target, got.page_fields), (None, vec![4]));
     }
@@ -272,13 +334,38 @@ mod tests {
         nodes.push(node(7, Some(6), "list item", 310, FIELD));
         let got = found(&nodes);
         assert_eq!((got.target, got.page_fields), (Some(5), vec![4, 5]));
+        // A widget in the editor has a field of its own.
+        nodes.push(node(8, Some(6), "entry", 320, IN_USE));
+        assert_eq!(found(&nodes).target, Some(8));
+    }
+
+    #[test]
+    fn a_frame_out_of_view_is_still_part_of_the_page() {
+        let mut nodes = browser(IN_USE, &[FIELD]);
+        nodes.push(node(5, Some(3), "document web", 4000, BELOW));
+        let got = found(&nodes);
+        assert_eq!((got.target, got.page_fields), (None, vec![4, 5]));
+    }
+
+    #[test]
+    fn every_window_has_its_own_address_bar() {
+        let mut nodes = browser(FIELD, &[FIELD]);
+        nodes.push(node(30, Some(0), "frame", 0, "showing active"));
+        nodes.push(node(31, Some(30), "document web", 190, "showing"));
+        nodes.push(node(32, Some(30), "entry", 160, IN_USE));
+        nodes.push(node(33, Some(31), "entry", 300, FIELD));
+        let got = found(&nodes);
+        assert_eq!((got.target, got.address_bar), (Some(33), Some(32)));
+        nodes[6].states.clear();
+        nodes[8].states = nodes[3].states.clone();
+        assert_eq!(found(&nodes).target, None);
     }
 
     #[test]
     fn webkit_role_names_are_pages_too() {
         let mut nodes = browser(IN_USE, &[FIELD]);
         nodes[0].name = Some("Epiphany".to_string());
-        nodes[1].role = "DocumentWeb".to_string();
+        nodes[2].role = "DocumentWeb".to_string();
         assert_eq!(found(&nodes).target, Some(4));
     }
 
@@ -287,10 +374,9 @@ mod tests {
         // A mail window: the recipient field is above an editable message.
         let mut nodes = browser(IN_USE, &[FIELD]);
         nodes[0].name = Some("Thunderbird".to_string());
-        nodes.push(node(9, None, "frame", 0, "showing"));
-        nodes[5].name = Some("Write: Edge cases in Chrome - Thunderbird".to_string());
+        nodes[1].name = Some("Write: Edge cases in Chrome - Thunderbird".to_string());
         let got = found(&nodes);
         assert_eq!((got.target, got.address_bar), (Some(2), None));
-        assert_eq!(typing_fields(&nodes[..2], false), None);
+        assert_eq!(typing_fields(&nodes[..3], false), None);
     }
 }
