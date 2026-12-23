@@ -47,6 +47,7 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
     let windows = list_windows().await?;
     let requested_window = resolve_window_target(&windows, target)?.clone();
     ensure_backend_can_focus_target(target, &requested_window)?;
+    let only_window_of_app = windows_of_same_app(&requested_window, &windows).count() == 1;
 
     // GNOME Shell's FocusApp selects an icon in the overview, not a window.
     // Introspect can safely verify an already focused app, but cannot raise it.
@@ -70,6 +71,7 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
         focused_window,
         exact_window_focused,
         app_focused,
+        only_window_of_app,
         note: if passive {
             "GNOME Introspect only verifies current app focus. Focus the target manually or install the GNOME Shell extension to activate windows."
         } else {
@@ -98,7 +100,7 @@ pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
     .await
     .context("the focused-window query timed out")??;
     if let (Some(now), Some(before)) = (&focused, &focus.focused_window) {
-        if now.window_id != before.window_id {
+        if now.window_id != before.window_id && focus.only_window_of_app {
             let windows = timeout(
                 FOCUS_VERIFY_QUERY_TIMEOUT,
                 registry::list_windows_with_title_ids(&focus.backend),
@@ -121,14 +123,21 @@ pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
     }
 }
 
-/// Whether the focused window is `before` under a new title, on a backend whose
-/// window ids include the title. Only the app's single window can be told from a
-/// dialog that opened while the title changed, so an app with more windows
-/// does not pass.
-fn only_renamed(before: &WindowInfo, windows: &[WindowInfo]) -> bool {
-    let mut same_app = windows
+fn windows_of_same_app<'a>(
+    window: &'a WindowInfo,
+    windows: &'a [WindowInfo],
+) -> impl Iterator<Item = &'a WindowInfo> {
+    windows
         .iter()
-        .filter(|window| window.app_id == before.app_id && window.pid == before.pid);
+        .filter(|other| other.app_id == window.app_id && other.pid == window.pid)
+}
+
+/// Whether the focused window is `before` under a new title, on a backend whose
+/// window ids include the title. The caller knows that the app had one window
+/// then. It must have one now too: with more, the focused one may be a dialog
+/// that opened, or the parent of one that closed.
+fn only_renamed(before: &WindowInfo, windows: &[WindowInfo]) -> bool {
+    let mut same_app = windows_of_same_app(before, windows);
     before.app_id.is_some()
         && same_app.next().is_some_and(|window| window.focused)
         && same_app.next().is_none()

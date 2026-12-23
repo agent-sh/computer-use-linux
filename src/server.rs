@@ -20431,6 +20431,7 @@ esac
             focused_window: Some(window),
             exact_window_focused: true,
             app_focused: true,
+            only_window_of_app: false,
             backend: KWIN_BACKEND.to_string(),
             note: "test".to_string(),
         };
@@ -20893,6 +20894,7 @@ esac
             focused_window: Some(focused),
             exact_window_focused: false,
             app_focused: true,
+            only_window_of_app: false,
             backend: KWIN_BACKEND.to_string(),
             note: String::new(),
         };
@@ -27272,6 +27274,7 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
                             focused_window: Some(window),
                             exact_window_focused: true,
                             app_focused: true,
+                            only_window_of_app: false,
                             backend: crate::windowing::NIRI_BACKEND.to_string(),
                             note: String::new(),
                         }),
@@ -27464,6 +27467,7 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
                         focused_window: Some(window),
                         exact_window_focused: true,
                         app_focused: true,
+                        only_window_of_app: false,
                         backend: "test".to_string(),
                         note: String::new(),
                     }),

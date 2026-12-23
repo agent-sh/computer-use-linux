@@ -119,6 +119,9 @@ pub struct WindowFocusResult {
     pub focused_window: Option<WindowInfo>,
     pub exact_window_focused: bool,
     pub app_focused: bool,
+    /// Whether the app had no other window when the focus was verified.
+    #[serde(skip)]
+    pub only_window_of_app: bool,
     pub backend: String,
     pub note: String,
 }
