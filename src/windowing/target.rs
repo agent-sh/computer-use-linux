@@ -97,6 +97,19 @@ pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
     )
     .await
     .context("the focused-window query timed out")??;
+    if let (Some(now), Some(before)) = (&focused, &focus.focused_window) {
+        if now.window_id != before.window_id {
+            let windows = timeout(
+                FOCUS_VERIFY_QUERY_TIMEOUT,
+                registry::list_windows_with_title_ids(&focus.backend),
+            )
+            .await
+            .context("the window query timed out")??;
+            if windows.is_some_and(|windows| only_renamed(before, &windows)) {
+                return Ok(());
+            }
+        }
+    }
     match focused {
         Some(window) if Some(window.window_id) == verified => Ok(()),
         Some(window) => bail!(
@@ -106,6 +119,19 @@ pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
         ),
         None => bail!("no window has the focus now"),
     }
+}
+
+/// Whether the focused window is `before` under a new title, on a backend whose
+/// window ids include the title. Only the app's single window can be told from a
+/// dialog that opened while the title changed, so an app with more windows
+/// does not pass.
+fn only_renamed(before: &WindowInfo, windows: &[WindowInfo]) -> bool {
+    let mut same_app = windows
+        .iter()
+        .filter(|window| window.app_id == before.app_id && window.pid == before.pid);
+    before.app_id.is_some()
+        && same_app.next().is_some_and(|window| window.focused)
+        && same_app.next().is_none()
 }
 
 pub(crate) fn ensure_backend_can_focus_target(
@@ -471,6 +497,30 @@ mod tests {
             backend: "test".to_string(),
             terminal: None,
         }
+    }
+
+    #[test]
+    fn a_new_title_is_told_from_a_dialog() {
+        let window = |window_id, app_id: &str, focused| WindowInfo {
+            app_id: Some(app_id.to_string()),
+            focused,
+            ..focused_test_window(window_id)
+        };
+        let before = window(1, "editor", true);
+        let other = window(9, "browser", false);
+        // The editor's only window has a new id: its title changed.
+        assert!(only_renamed(
+            &before,
+            &[window(2, "editor", true), other.clone()]
+        ));
+        // A dialog of the editor took the focus, also when the title changed.
+        for parent in [1, 2] {
+            let windows = [window(parent, "editor", false), window(3, "editor", true)];
+            assert!(!only_renamed(&before, &windows));
+        }
+        // Another app took the focus.
+        let windows = [window(2, "editor", false), window(9, "browser", true)];
+        assert!(!only_renamed(&before, &windows));
     }
 
     #[tokio::test]

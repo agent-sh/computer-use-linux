@@ -14888,8 +14888,9 @@ where
             }
             Err(error) => {
                 return Err(format!(
-                    "Typing failed after {sent} of {} characters: {error}",
-                    chars.len()
+                    "Typing failed after at least {sent} of {} characters; part of the next {} may have been typed too: {error}",
+                    chars.len(),
+                    end - sent
                 ))
             }
         };
