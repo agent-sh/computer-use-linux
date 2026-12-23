@@ -136,11 +136,12 @@ pub(crate) fn typing_fields(nodes: &[AccessibilityNode], truncated: bool) -> Opt
         .filter(|field| field.focused)
         .map(|field| field.window)
         .collect();
-    let agreed: BTreeSet<u32> = match (carets.is_empty(), active.is_empty()) {
-        (false, false) => carets.intersection(&active).copied().collect(),
-        (false, true) => carets,
-        (true, false) => active,
-        (true, true) => fields.iter().map(|field| field.window).collect(),
+    let agreed: BTreeSet<u32> = if carets.is_empty() {
+        fields.iter().map(|field| field.window).collect()
+    } else if active.is_empty() {
+        carets
+    } else {
+        carets.intersection(&active).copied().collect()
     };
     let current = agreed.first().copied().filter(|_| agreed.len() == 1);
     let Some(current) = current else {
@@ -368,6 +369,10 @@ mod tests {
         nodes.push(node(33, Some(31), "entry", 300, FIELD));
         let got = found(&nodes);
         assert_eq!((got.target, got.address_bar), (Some(33), Some(32)));
+        // Without a caret "active" alone settles nothing.
+        nodes[8].states.pop();
+        assert_eq!(found(&nodes).target, None);
+        nodes[8].states.push("focused".to_string());
         // The caret is in one window and "active" is stuck on the other.
         nodes[1].states.push("active".to_string());
         nodes[6].states.clear();
