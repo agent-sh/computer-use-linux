@@ -493,22 +493,10 @@ async fn snapshot_tree_inner(
             let mut cut = false;
             let mut scope = None;
             if visible_only && depth < max_depth && remaining > 0 && node.child_count > 0 {
-                if let Some(mut found) = visible_in_page(&proxy, &object_ref).await {
-                    cut = found.len() > remaining;
-                    found.truncate(remaining);
-                    // Nothing below them is read, so they need not wait for
-                    // each other.
-                    let conn = &conn;
-                    let controls = stream::iter(found.into_iter().enumerate())
-                        .map(|(offset, item)| async move {
-                            let proxy = open_accessible(conn, &item).await.ok()?;
-                            let at = index + 1 + offset as u32;
-                            Some(read_node(&proxy, &item, at, Some(index), depth + 1).await)
-                        })
-                        .buffered(CHILD_READ_CONCURRENCY)
-                        .filter_map(std::future::ready)
-                        .collect()
-                        .await;
+                if let Some(found) = visible_in_page(&proxy, &object_ref).await {
+                    let (controls, cut) =
+                        read_in_page(conn.connection(), &node, found, remaining, stop_reading)
+                            .await;
                     return Some((node, Vec::new(), cut, scope, controls));
                 }
             }
@@ -558,10 +546,7 @@ async fn snapshot_tree_inner(
         }
         nodes.push(node);
         traversal.spend(controls.len());
-        for (at, mut control) in (index + 1..).zip(controls) {
-            control.index = at; // one that vanished meanwhile leaves no gap
-            nodes.push(control);
-        }
+        nodes.extend(controls);
 
         traversal.enqueue(
             child_refs
@@ -664,8 +649,9 @@ async fn matching_descendants(
     )
 }
 
-/// The controls and headings of a web page that are on screen. A long article
-/// has thousands of elements, and walking to the visible ones takes seconds.
+/// The controls and headings of a web page that are on screen, and all of its
+/// text fields: which one text belongs in depends on those out of view too. A
+/// long article has thousands of elements, and walking to these takes seconds.
 /// None when this is no web page, or the page cannot be asked and has to be
 /// walked.
 async fn visible_in_page(
@@ -677,21 +663,141 @@ async fn visible_in_page(
     }
     let conn = proxy.inner().connection();
     let options = [State::Showing, State::Selectable];
-    // A rich text editor is often a plain section that can be edited.
-    let editors = [State::Showing, State::Editable];
-    let (controls, options, editors) = tokio::join!(
+    // A rich text editor is often a plain section that can be edited. So is
+    // every paragraph in it, but only the editor takes the focus.
+    let fields = [State::Editable, State::Focusable];
+    let (controls, options, fields) = tokio::join!(
         matching_descendants(conn, object_ref, &[State::Showing], PAGE_ROLES),
         matching_descendants(conn, object_ref, &options, PAGE_OPTION_ROLES),
-        matching_descendants(conn, object_ref, &editors, &[]),
+        matching_descendants(conn, object_ref, &fields, &[]),
     );
     let mut found = controls?;
-    for item in options.into_iter().chain(editors).flatten() {
+    for item in options.into_iter().chain(fields).flatten() {
         if !found.contains(&item) {
             found.push(item);
         }
     }
     found.retain(|item| item != object_ref);
     (!found.is_empty()).then_some(found)
+}
+
+/// Reads what `visible_in_page` found below `page`, at most `limit` nodes, and
+/// says whether something was left out. Nothing below them is read, so they
+/// need not wait for each other, and one that hangs costs only itself.
+async fn read_in_page(
+    conn: &zbus::Connection,
+    page: &AccessibilityNode,
+    found: Vec<ObjectRefOwned>,
+    limit: usize,
+    stop_reading: Instant,
+) -> (Vec<AccessibilityNode>, bool) {
+    let mut cut = found.len() > limit;
+    let read = |item: ObjectRefOwned| async move {
+        let proxy = item.as_accessible_proxy(conn).await.ok()?;
+        let node = read_node(&proxy, &item, 0, Some(page.index), page.depth + 1).await;
+        let editor = if is_editable(&node) {
+            editor_around(conn, page, &item).await
+        } else {
+            None
+        };
+        Some((node, editor))
+    };
+    let read_all = |items: Vec<ObjectRefOwned>| async move {
+        let mut done: Vec<_> = stream::iter(items.into_iter().enumerate())
+            .map(|(at, item)| async move { (at, timeout_at(stop_reading, read(item)).await) })
+            .buffer_unordered(CHILD_READ_CONCURRENCY)
+            .collect()
+            .await;
+        done.sort_by_key(|(at, _)| *at);
+        let late = done.iter().any(|(_, read)| read.is_err());
+        let nodes: Vec<_> = done
+            .into_iter()
+            .filter_map(|(_, read)| read.ok().flatten())
+            .collect();
+        (nodes, late)
+    };
+    let (tops, late) = read_all(found.into_iter().take(limit).collect()).await;
+    cut |= late;
+    let mut inside: HashMap<String, Vec<AccessibilityNode>> = HashMap::new();
+    let mut unread: Vec<ObjectRefOwned> = Vec::new();
+    let known: BTreeSet<String> = tops
+        .iter()
+        .map(|(node, _)| node.object_ref.clone())
+        .collect();
+    let mut order = Vec::new();
+    for (node, editor) in tops {
+        let Some(editor) = editor else {
+            order.push(node);
+            continue;
+        };
+        let id = object_ref_id(&editor);
+        if !known.contains(&id) && !inside.contains_key(&id) {
+            unread.push(editor);
+        }
+        inside.entry(id).or_default().push(node);
+    }
+    if !unread.is_empty() {
+        let (editors, late) = read_all(unread).await;
+        cut |= late;
+        order.extend(editors.into_iter().map(|(node, _)| node));
+    }
+    let mut nodes = Vec::new();
+    for mut node in order {
+        let at = page.index + 1 + nodes.len() as u32;
+        let parts = inside.remove(&node.object_ref).unwrap_or_default();
+        node.index = at;
+        nodes.push(node);
+        for (index, mut part) in (at + 1..).zip(parts) {
+            part.index = index;
+            part.parent_index = Some(at);
+            part.depth += 1;
+            nodes.push(part);
+        }
+    }
+    // What is in an editor that was not read has no place.
+    cut |= !inside.is_empty() || nodes.len() > limit;
+    nodes.truncate(limit);
+    (nodes, cut)
+}
+
+fn is_editable(node: &AccessibilityNode) -> bool {
+    node.states.iter().any(|state| state == "editable")
+}
+
+/// The editor that `item` is a part of: its outermost ancestor in a row of
+/// editable ones. None for a field of its own, and when the page itself is the
+/// editor.
+async fn editor_around(
+    conn: &zbus::Connection,
+    page: &AccessibilityNode,
+    item: &ObjectRefOwned,
+) -> Option<ObjectRefOwned> {
+    let mut current = item.clone();
+    let mut editor = None;
+    for _ in 0..64 {
+        let Ok(proxy) = current.as_accessible_proxy(conn).await else {
+            break;
+        };
+        let Some(parent) = proxy.parent().await.ok().filter(|parent| !parent.is_null()) else {
+            break;
+        };
+        if object_ref_id(&parent) == page.object_ref {
+            return editor.filter(|_| !is_editable(page));
+        }
+        let editable = match parent.as_accessible_proxy(conn).await {
+            Ok(proxy) => proxy
+                .get_state()
+                .await
+                .is_ok_and(|states| states.contains(State::Editable)),
+            Err(_) => false,
+        };
+        if !editable {
+            break;
+        }
+        editor = Some(parent.clone());
+        current = parent;
+    }
+    editor
 }
 
 const WAKE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -3283,14 +3389,30 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct FakePage {
         role: u32,
+        states: StateSet,
+        parent: (String, OwnedObjectPath),
+        hangs: bool,
     }
 
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl FakePage {
-        fn get_role(&self) -> u32 {
+        async fn get_role(&self) -> u32 {
+            if self.hangs {
+                std::future::pending::<()>().await;
+            }
             self.role
+        }
+
+        fn get_state(&self) -> StateSet {
+            self.states
+        }
+
+        #[zbus(property)]
+        fn parent(&self) -> (String, OwnedObjectPath) {
+            self.parent.clone()
         }
     }
 
@@ -3320,15 +3442,16 @@ mod tests {
             traverse: bool,
         ) -> (Vec<(String, OwnedObjectPath)>,) {
             let (states, _, _, _, roles, ..) = rule;
-            assert_ne!(states[0] & (1 << 25), 0, "only what is showing");
             assert!(count == 0 && traverse);
+            let (showing, editable) = (states[0] & (1 << 25) != 0, states[0] & (1 << 7) != 0);
+            assert_ne!(showing, editable, "what shows, and every text field");
             let paths: &[&str] = if roles[88 / 32] & (1 << (88 % 32)) != 0 {
                 &["/link", "/entry"]
             } else if roles[1] & 1 != 0 {
                 &["/option"]
             } else {
-                assert_ne!(states[0] & (1 << 7), 0, "the last query is for editors");
-                &["/page", "/entry", "/editor"]
+                assert!(editable, "the last query is for text fields");
+                &["/page", "/entry", "/editor", "/below"]
             };
             let found = paths
                 .iter()
@@ -3364,7 +3487,13 @@ mod tests {
             ("/panel", Role::Panel as u32, true),
         ] {
             app.object_server()
-                .at(path, FakePage { role })
+                .at(
+                    path,
+                    FakePage {
+                        role,
+                        ..FakePage::default()
+                    },
+                )
                 .await
                 .unwrap();
             if asks {
@@ -3391,8 +3520,78 @@ mod tests {
                     .collect::<Vec<_>>()
             }));
         }
-        let controls = ["/link", "/entry", "/option", "/editor"].map(String::from);
+        let controls = ["/link", "/entry", "/option", "/editor", "/below"].map(String::from);
         assert_eq!(found, [Some(controls.to_vec()), None, None]);
+    }
+
+    #[tokio::test]
+    async fn page_controls_keep_their_editor_and_survive_one_that_hangs() {
+        let bus = PrivateBus::start("cul-atspi-editor");
+        let address = bus.address();
+        let connect = || async {
+            let builder = zbus::connection::Builder::address(address).unwrap();
+            builder.build().await.unwrap()
+        };
+        let (app, client) = (connect().await, connect().await);
+        let owner = app.unique_name().unwrap().to_string();
+        let field = State::Editable | State::Focusable;
+        for (path, parent, role, states) in [
+            ("/page", "/window", Role::DocumentWeb, State::Showing.into()),
+            ("/link", "/page", Role::Link, State::Showing.into()),
+            ("/stuck", "/page", Role::Button, State::Showing.into()),
+            ("/editor", "/page", Role::Section, field),
+            ("/part", "/editor", Role::Paragraph, State::Editable.into()),
+            (
+                "/inner",
+                "/part",
+                Role::Link,
+                State::Editable | State::Showing,
+            ),
+            ("/section", "/page", Role::Section, State::Showing.into()),
+            ("/below", "/section", Role::Entry, field),
+        ] {
+            let node = FakePage {
+                role: role as u32,
+                states: StateSet::new(states),
+                parent: (owner.clone(), parent.try_into().unwrap()),
+                hangs: path == "/stuck",
+            };
+            app.object_server().at(path, node).await.unwrap();
+        }
+        let object = |path: &str| -> ObjectRefOwned {
+            let name = UniqueName::try_from(owner.clone()).unwrap();
+            ObjectRef::new_owned(name, OwnedObjectPath::try_from(path).unwrap())
+        };
+        let page = object("/page");
+        let proxy = page.as_accessible_proxy(&client).await.unwrap();
+        let page = read_node(&proxy, &page, 5, Some(4), 2).await;
+        for (asked, limit, expected, cut) in [
+            (
+                &["/link", "/stuck", "/inner", "/editor", "/below"][..],
+                9,
+                &[("/link", 5), ("/editor", 5), ("/inner", 7), ("/below", 5)][..],
+                true,
+            ),
+            // The editor belongs to the tree also when only a part of it was found.
+            (&["/inner"], 9, &[("/editor", 5), ("/inner", 6)], false),
+            (&["/link", "/below"], 1, &[("/link", 5)], true),
+        ] {
+            let found = asked.iter().map(|path| object(path)).collect();
+            let stop = Instant::now() + Duration::from_secs(1);
+            let (nodes, was_cut) = read_in_page(&client, &page, found, limit, stop).await;
+            let got: Vec<_> = nodes
+                .iter()
+                .map(|node| {
+                    let path = node.object_ref.strip_prefix(&owner).unwrap();
+                    (path, node.parent_index.unwrap())
+                })
+                .collect();
+            assert_eq!((got.as_slice(), was_cut), (expected, cut));
+            assert!(nodes
+                .iter()
+                .map(|node| node.index)
+                .eq(6..6 + nodes.len() as u32));
+        }
     }
 
     struct FakeWebKitAction {

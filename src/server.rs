@@ -5872,19 +5872,16 @@ struct GetAppStateParams {
     /// and within search the same view unless interactive_only=false is passed.
     #[serde(default)]
     interactive_only: Option<bool>,
-    /// Below a web page, read only the controls, editable fields and headings
-    /// that are on screen (default false). A long page has thousands of
-    /// elements, so this is much faster and fits inline. Page text is left
-    /// out: take it from the screenshot, or read the tree without this. Pages
-    /// of apps that do not answer AT-SPI Collection queries, and everything
-    /// outside a page, are read as usual.
+    /// Below a web page, read only the controls and headings that are on screen,
+    /// and its text fields (default false). A field that is not on screen lacks
+    /// the showing state. Much faster on a long page. Page text is left out:
+    /// take it from the screenshot, or read the tree without this.
     #[serde(default)]
     visible_only: Option<bool>,
     /// Chrome, Chromium and Electron windows may show only an empty shell. Set
-    /// true to ask such a window for its page the way a screen reader does, and
-    /// wait up to 1.5 seconds for it (default false). It turns on the app's
-    /// accessibility until the app exits: scrolling is not affected, but a
-    /// large page that changes all the time can stutter.
+    /// true to ask such a window for its page the way a screen reader does
+    /// (default false). The app's accessibility then stays on until it exits,
+    /// and a large page that changes all the time can stutter.
     #[serde(default)]
     wake_page: Option<bool>,
     /// Node encoding: "minimal" (index, role, name, text, value and
@@ -11738,7 +11735,7 @@ fn shell_only_accessibility_tree_note(
         !node.supports_editable_text && node.value.is_none() && !has_content_text
     })
         .then_some(
-            "AT-SPI exposes only window/menu chrome; no content controls were observed. If this is an Electron/Chromium app, relaunch it with --force-renderer-accessibility to expose renderer content. Screenshots can still be used for observation; this tree does not establish that the UI is empty.",
+            "AT-SPI exposes only window/menu chrome; no content controls were observed. If this is an Electron/Chromium app, call get_app_state with wake_page=true, or relaunch it with --force-renderer-accessibility, to expose renderer content. Screenshots can still be used for observation; this tree does not establish that the UI is empty.",
         )
 }
 

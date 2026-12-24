@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.75";
-export const GENERATED_TOOL_CATALOG_HASH = "b4a3fe99bb84c852a2e547d69b9c53fab43fe1198f2159ed8d9733d3a34725bf";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d3f69a4c962d8f60099db9afbb45414c19f5da8177ffbb3c84fbd335d080207f";
+export const GENERATED_TOOL_CATALOG_HASH = "bde72c13090a31596c8b7a14492a04abdc9d89965f49d17ec95514f7b9748a3b";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "5d2c7d2703fbfeba711a764c28a8101d35ee066b1be03a1f267f1dbbfcd511f7";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -1067,7 +1067,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "visible_only": {
           "default": null,
-          "description": "Below a web page, read only the controls, editable fields and headings\nthat are on screen (default false). A long page has thousands of\nelements, so this is much faster and fits inline. Page text is left\nout: take it from the screenshot, or read the tree without this. Pages\nof apps that do not answer AT-SPI Collection queries, and everything\noutside a page, are read as usual.",
+          "description": "Below a web page, read only the controls and headings that are on screen,\nand its text fields (default false). A field that is not on screen lacks\nthe showing state. Much faster on a long page. Page text is left out:\ntake it from the screenshot, or read the tree without this.",
           "type": [
             "boolean",
             "null"
@@ -1075,7 +1075,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "wake_page": {
           "default": null,
-          "description": "Chrome, Chromium and Electron windows may show only an empty shell. Set\ntrue to ask such a window for its page the way a screen reader does, and\nwait up to 1.5 seconds for it (default false). It turns on the app's\naccessibility until the app exits: scrolling is not affected, but a\nlarge page that changes all the time can stutter.",
+          "description": "Chrome, Chromium and Electron windows may show only an empty shell. Set\ntrue to ask such a window for its page the way a screen reader does\n(default false). The app's accessibility then stays on until it exits,\nand a large page that changes all the time can stutter.",
           "type": [
             "boolean",
             "null"
