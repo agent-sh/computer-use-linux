@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_app_state` takes `visible_only=true`: of a web page it reads only the controls, editable fields and headings that are on screen, with one AT-SPI Collection query. A long page has thousands of elements, so walking it took over a second and the result was cut before the page's links. Pages of apps without that query are walked as before.
 - `get_app_state` takes `wake_page=true` to read a Chrome, Chromium or Electron window that was started without `--force-renderer-accessibility`. Such a window shows only an empty shell until a client reads something that a screen reader reads. It is off by default, because the app's accessibility then stays on until it exits: scrolling a 4,000-row test page was as smooth as before, but rewriting 100 rows in every frame fell to under a third of the frame rate, with stalls of about 0.7 seconds.
 
+### Fixed
+
+- `typing.target` can no longer be a browser's address bar when the tree holds no web page, because it was truncated or the browser does not expose the page. The address bar is told by the page below it, so without a page `target` is now absent. Thanks to [@ilysenko](https://github.com/ilysenko).
+- The GNOME Shell extension answers a call also when its caller check fails unexpectedly, for example on closing a file descriptor. The caller waited for the D-Bus timeout before. Run `setup-window-targeting` and log in again to get this. Thanks to [@ilysenko](https://github.com/ilysenko).
+- The macro copied from cosmic-protocols carries its MIT permission notice. Thanks to [@ilysenko](https://github.com/ilysenko).
+
 ## [0.7.75] - 2026-12-24
 
 ### Fixed
