@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-linux"
-version = "0.7.75"
+version = "0.7.76"
 dependencies = [
  "anyhow",
  "atspi",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.76] - 2026-12-24
+
 ### Added
 
 - `get_app_state` takes `visible_only=true`: of a web page it reads only the controls and headings that are on screen and the page's text fields, with AT-SPI Collection queries. A long page has thousands of elements, so walking it took over a second and the result was cut before the page's links. Pages of apps without that query are walked as before.
@@ -1427,7 +1429,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.75...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.76...HEAD
+[0.7.76]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.75...v0.7.76
 [0.7.75]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...v0.7.75
 [0.7.74]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...v0.7.74
 [0.7.73]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...v0.7.73
