@@ -656,7 +656,7 @@ async fn matching_descendants(
 /// text fields: which one text belongs in depends on those out of view too. A
 /// long article has thousands of elements, and walking to these takes seconds.
 /// None when this is no web page, or the page cannot be asked and has to be
-/// walked.
+/// walked. A page that shows only text has none of them.
 async fn visible_in_page(
     proxy: &AccessibleProxy<'_>,
     object_ref: &ObjectRefOwned,
@@ -675,14 +675,19 @@ async fn visible_in_page(
         matching_descendants(conn, object_ref, &fields, &[]),
     );
     let mut found = controls?;
-    for item in options.into_iter().chain(fields).flatten() {
+    // A query that failed must not pass for a page without fields.
+    for item in options?.into_iter().chain(fields?) {
         if !found.contains(&item) {
             found.push(item);
         }
     }
     found.retain(|item| item != object_ref);
-    (!found.is_empty()).then_some(found)
+    Some(found)
 }
+
+/// How long one control of a page may take to answer. A busy page stalls for
+/// well under a second.
+const PAGE_ITEM_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Reads what `visible_in_page` found below `page`, at most `limit` nodes, and
 /// says whether something was left out. Nothing below them is read, so they
@@ -707,7 +712,10 @@ async fn read_in_page(
     };
     let read_all = |items: Vec<ObjectRefOwned>| async move {
         let mut done: Vec<_> = stream::iter(items.into_iter().enumerate())
-            .map(|(at, item)| async move { (at, timeout_at(stop_reading, read(item)).await) })
+            .map(|(at, item)| async move {
+                let stop = stop_reading.min(Instant::now() + PAGE_ITEM_TIMEOUT);
+                (at, timeout_at(stop, read(item)).await)
+            })
             .buffer_unordered(CHILD_READ_CONCURRENCY)
             .collect()
             .await;
@@ -3433,6 +3441,8 @@ mod tests {
 
     struct FakeCollection {
         owner: String,
+        empty: bool,
+        fields_fail: bool,
     }
 
     #[zbus::interface(name = "org.a11y.atspi.Collection")]
@@ -3443,12 +3453,17 @@ mod tests {
             _sort: u32,
             count: i32,
             traverse: bool,
-        ) -> (Vec<(String, OwnedObjectPath)>,) {
+        ) -> zbus::fdo::Result<(Vec<(String, OwnedObjectPath)>,)> {
             let (states, _, _, _, roles, ..) = rule;
             assert!(count == 0 && traverse);
             let (showing, editable) = (states[0] & (1 << 25) != 0, states[0] & (1 << 7) != 0);
             assert_ne!(showing, editable, "what shows, and every text field");
-            let paths: &[&str] = if roles[88 / 32] & (1 << (88 % 32)) != 0 {
+            if editable && self.fields_fail {
+                return Err(zbus::fdo::Error::Failed("busy".into()));
+            }
+            let paths: &[&str] = if self.empty {
+                &[]
+            } else if roles[88 / 32] & (1 << (88 % 32)) != 0 {
                 &["/link", "/entry"]
             } else if roles[1] & 1 != 0 {
                 &["/option"]
@@ -3460,7 +3475,7 @@ mod tests {
                 .iter()
                 .map(|path| (self.owner.clone(), (*path).try_into().unwrap()))
                 .collect();
-            (found,)
+            Ok((found,))
         }
     }
 
@@ -3488,6 +3503,8 @@ mod tests {
             ("/page", page, true),
             ("/plain", page, false),
             ("/panel", Role::Panel as u32, true),
+            ("/text", page, true),
+            ("/busy", page, true),
         ] {
             app.object_server()
                 .at(
@@ -3501,7 +3518,11 @@ mod tests {
                 .unwrap();
             if asks {
                 let owner = owner.clone();
-                let collection = FakeCollection { owner };
+                let collection = FakeCollection {
+                    owner,
+                    empty: path == "/text",
+                    fields_fail: path == "/busy",
+                };
                 app.object_server().at(path, collection).await.unwrap();
             }
         }
@@ -3511,7 +3532,7 @@ mod tests {
             .await
             .unwrap();
         let mut found = Vec::new();
-        for path in ["/page", "/plain", "/panel"] {
+        for path in ["/page", "/plain", "/panel", "/text", "/busy"] {
             let name = UniqueName::try_from(owner.clone()).unwrap();
             let path = OwnedObjectPath::try_from(path).unwrap();
             let object: ObjectRefOwned = ObjectRef::new_owned(name, path);
@@ -3524,7 +3545,8 @@ mod tests {
             }));
         }
         let controls = ["/link", "/entry", "/option", "/editor", "/below"].map(String::from);
-        assert_eq!(found, [Some(controls.to_vec()), None, None]);
+        let expected = [Some(controls.to_vec()), None, None, Some(Vec::new()), None];
+        assert_eq!(found, expected);
     }
 
     #[tokio::test]
@@ -3575,12 +3597,19 @@ mod tests {
                 &[("/link", 5), ("/editor", 5), ("/inner", 7), ("/below", 5)][..],
                 true,
             ),
+            // One that hangs leaves time to read the editor around another.
+            (
+                &["/stuck", "/inner"],
+                9,
+                &[("/editor", 5), ("/inner", 6)],
+                true,
+            ),
             // The editor belongs to the tree also when only a part of it was found.
             (&["/inner"], 9, &[("/editor", 5), ("/inner", 6)], false),
             (&["/link", "/below"], 1, &[("/link", 5)], true),
         ] {
             let found = asked.iter().map(|path| object(path)).collect();
-            let stop = Instant::now() + Duration::from_secs(1);
+            let stop = Instant::now() + 2 * PAGE_ITEM_TIMEOUT;
             let (nodes, was_cut) = read_in_page(&client, &page, found, limit, stop).await;
             let got: Vec<_> = nodes
                 .iter()
