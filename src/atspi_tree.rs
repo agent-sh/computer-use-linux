@@ -494,9 +494,12 @@ async fn snapshot_tree_inner(
             let mut scope = None;
             if visible_only && depth < max_depth && remaining > 0 && node.child_count > 0 {
                 if let Some(found) = visible_in_page(&proxy, &object_ref).await {
+                    // A control that hangs must not take the time of what comes
+                    // after the page, such as the browser's toolbar.
+                    let now = Instant::now();
+                    let half = now + stop_reading.saturating_duration_since(now) / 2;
                     let (controls, cut) =
-                        read_in_page(conn.connection(), &node, found, remaining, stop_reading)
-                            .await;
+                        read_in_page(conn.connection(), &node, found, remaining, half).await;
                     return Some((node, Vec::new(), cut, scope, controls));
                 }
             }
