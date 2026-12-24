@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `zbus` 5.19.2, which fixes RUSTSEC-2026-0724: a D-Bus message with an unknown header field could cut the server off from the bus. `cargo audit` passes again.
+- On Hyprland, no window is reported as focused when none has the focus, for example on an empty workspace or after the last window on a workspace closed. `focused_window` named the window that had it last, and `get_app_state` returned a crop of the visible desktop as that window's screenshot, without an error. `get_app_state`, and `screenshot` with `raise_window=false`, now refuse the screenshot then, also of a window that is still visible, for example on another monitor or under an empty special workspace. Background mode captures the window itself, on Hyprland versions that support it.
 
 ## [0.7.77] - 2026-12-25
 
