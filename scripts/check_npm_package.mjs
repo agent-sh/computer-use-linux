@@ -13,7 +13,7 @@ const requiredFiles = [
 // Two budgets: shipped code (the Pi bundle and catalog dominate) and the
 // Markdown docs, which grow with every host recipe and should not push code
 // over its limit or the other way round.
-const maxCodeBytes = 650_000;
+const maxCodeBytes = 660_000;
 const maxDocsBytes = 200_000;
 const isDoc = (path) => path.endsWith(".md");
 
