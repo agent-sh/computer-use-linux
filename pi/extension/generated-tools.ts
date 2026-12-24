@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.75";
-export const GENERATED_TOOL_CATALOG_HASH = "183f51d05d52e3cf649a29553c23d219bbb01e27d702097ee4e373a8095798c0";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d81194b11c4b9dbd25d8c7de952bdd324eb2c09e66829171e382a4bc6d2d1691";
+export const GENERATED_TOOL_CATALOG_HASH = "b4a3fe99bb84c852a2e547d69b9c53fab43fe1198f2159ed8d9733d3a34725bf";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "d3f69a4c962d8f60099db9afbb45414c19f5da8177ffbb3c84fbd335d080207f";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -837,7 +837,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Get a size-bounded screenshot and accessibility state for a Linux app. Scope the accessibility tree with app_name_or_bundle_identifier or a window_id/pid/app_id/wm_class/title target; omitting a target returns the whole desktop tree and can flood context. Nodes are compact (empty fields left out, actions by name; verbose=true returns every field). Pass interactive_only=true for only actionable nodes, headings and status regions, with the same element_index values. A title or window_id target narrows an app with several windows under one AT-SPI root (Chromium) to that window, keeping the app's popups and dialogs. A window-targeted screenshot needs that window visible and already focused (outside Hyprland background mode); otherwise screenshot_error is set and the tree still returns, so use the screenshot tool to raise and capture it. A tree too large to return inline is written whole to the private file in accessibility_tree_spill; accessibility_tree_partial=true whenever the result holds only part of the tree. The result's snapshot_id names the tree: element_index and selector actions that pass it are refused once a later tree replaced it. Screenshot results always include coordinate_width, coordinate_height, scale, and format, plus quality for jpeg; callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the screenshot there instead of returning image content; screenshot.file_path then names it. For low-token use pass tree_detail=\"minimal\" and max_tree_bytes (0 returns no nodes yet still caches the whole tree under the snapshot_id), then search the snapshot with get_tree_page query, role or within.",
+    "description": "Get a size-bounded screenshot and accessibility state for a Linux app. Scope the accessibility tree with app_name_or_bundle_identifier or a window_id/pid/app_id/wm_class/title target; omitting a target returns the whole desktop tree and can flood context. Nodes are compact (empty fields left out, actions by name; verbose=true returns every field). Pass interactive_only=true for only actionable nodes, headings and status regions, with the same element_index values, or visible_only=true to read only what is on screen of a web page. A title or window_id target narrows an app with several windows under one AT-SPI root (Chromium) to that window, keeping the app's popups and dialogs. A window-targeted screenshot needs that window visible and already focused (outside Hyprland background mode); otherwise screenshot_error is set and the tree still returns, so use the screenshot tool to raise and capture it. A tree too large to return inline is written whole to the private file in accessibility_tree_spill; accessibility_tree_partial=true whenever the result holds only part of the tree. The result's snapshot_id names the tree: element_index and selector actions that pass it are refused once a later tree replaced it. Screenshot results always include coordinate_width, coordinate_height, scale, and format, plus quality for jpeg; callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the screenshot there instead of returning image content; screenshot.file_path then names it. For low-token use pass tree_detail=\"minimal\" and max_tree_bytes (0 returns no nodes yet still caches the whole tree under the snapshot_id), then search the snapshot with get_tree_page query, role or within.",
     "inputSchema": {
       "$defs": {
         "NodeDetail": {
@@ -1060,6 +1060,22 @@ export const GENERATED_MCP_TOOLS =
         "verbose": {
           "default": null,
           "description": "Include the full diagnostics report (large) and return tree nodes in the\nfull encoding, with null and empty fields and action descriptions and\nkeybindings. Default false: only the compact readiness block, and\ncompact nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "visible_only": {
+          "default": null,
+          "description": "Below a web page, read only the controls, editable fields and headings\nthat are on screen (default false). A long page has thousands of\nelements, so this is much faster and fits inline. Page text is left\nout: take it from the screenshot, or read the tree without this. Pages\nof apps that do not answer AT-SPI Collection queries, and everything\noutside a page, are read as usual.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "wake_page": {
+          "default": null,
+          "description": "Chrome, Chromium and Electron windows may show only an empty shell. Set\ntrue to ask such a window for its page the way a screen reader does, and\nwait up to 1.5 seconds for it (default false). It turns on the app's\naccessibility until the app exits: scrolling is not affected, but a\nlarge page that changes all the time can stutter.",
           "type": [
             "boolean",
             "null"

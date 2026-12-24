@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `get_app_state` takes `visible_only=true`: of a web page it reads only the controls, editable fields and headings that are on screen, with one AT-SPI Collection query. A long page has thousands of elements, so walking it took over a second and the result was cut before the page's links. Pages of apps without that query are walked as before.
+- `get_app_state` takes `wake_page=true` to read a Chrome, Chromium or Electron window that was started without `--force-renderer-accessibility`. Such a window shows only an empty shell until a client reads something that a screen reader reads. It is off by default, because the app's accessibility then stays on until it exits: scrolling a 4,000-row test page was as smooth as before, but rewriting 100 rows in every frame fell to under a third of the frame rate, with stalls of about 0.7 seconds.
+
 ## [0.7.75] - 2026-12-24
 
 ### Fixed
