@@ -46,6 +46,18 @@ The Rust crate is published as [`computer-use-linux`](https://crates.io/crates/c
 
 > Need an **isolated** desktop where the agent never touches your real mouse, keyboard, or focused window? Use the sibling project [**`agent-workspace-linux`**](https://github.com/agent-sh/agent-workspace-linux) alongside this one.
 
+## See it in use: Softfall
+
+[**Softfall**](https://github.com/avifenesh/softfall) is a small voice orb built on this project. Say what you want and it opens apps, clicks, types and scrolls with its own cursor, starting while you are still talking. Speech is recognized on your machine, and it plans with the model you choose: Claude Code, Codex, any compatible API or a local server. It runs on Linux and, through [`computer-use-mac`](https://github.com/agent-sh/computer-use-mac), on Mac.
+
+<p align="center">
+  <a href="https://github.com/avifenesh/softfall"><img src="https://raw.githubusercontent.com/avifenesh/softfall/main/docs/demo.webp" width="720" alt="Softfall searches Wikipedia, opens an article and scrolls, all by voice"></a>
+</p>
+
+```bash
+npm install -g softfall && softfall setup
+```
+
 ## What this is
 
 `computer-use-linux` is a Rust MCP server and CLI for Linux desktop control. It ships three binaries: the main `computer-use-linux` server/CLI, the `computer-use-linux-cosmic` Wayland toplevel helper for COSMIC, and the `computer-use-linux-indicator` click-through activity overlay. Any MCP host (Claude Code, Codex CLI, Codex Desktop's Linux build, [Pi Coding Agent](#pi-coding-agent), [Hermes Agent](https://github.com/NousResearch/hermes-agent), Claude Desktop, or your own client) can spawn it to inspect accessibility trees, list and focus windows, take screenshots, click, drag, scroll, type, and invoke semantic accessibility actions.
@@ -787,6 +799,8 @@ comparing them with a widget-local target.
 ## Related
 
 - [agent-workspace-linux](https://github.com/agent-sh/agent-workspace-linux): the sibling MCP that gives an agent its **own** isolated Linux desktop (a hidden Xvfb display with its own apps and browser) instead of driving yours. It is the inverse of this project: `computer-use-linux` automates the desktop you are already on; `agent-workspace-linux` sandboxes the agent in a separate one. Use them together.
+- [Softfall](https://github.com/avifenesh/softfall): a voice orb for Linux and Mac that sees and uses the desktop through this project.
+- [computer-use-mac](https://github.com/agent-sh/computer-use-mac): the same tool names and results for macOS.
 
 ## Contributing
 
