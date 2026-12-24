@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.75] - 2026-12-24
+
 ### Fixed
 
 - Input with a window target checks the focus again right before it is sent. `click` and `scroll` waited 120 ms after the check, so when the app opened a dialog in that time the click pressed the dialog's button and returned `ok: true`. `click`, `scroll`, `press_key` and `type_text` now refuse with `Nothing was sent` and name the window that has the focus. Text sent through the portal, xdotool or ydotool is checked again every 32 characters. When the focus moves, typing stops and the error says how many characters were sent. Text through wtype, pixelflux or a clipboard paste is checked once, before it starts. Keyboard input through the portal focuses the target again only when its session has just been opened, because that can show a consent dialog. Portal text without a window target stays with the window that had the focus when it started, so it stops too when the focus moves. On labwc and wlr-foreign-toplevel, where a window id includes the title, an app with a single window can change its title after its focus was verified. Thanks to [@marcioazam](https://github.com/marcioazam) ([#592](https://github.com/agent-sh/computer-use-linux/issues/592)).
@@ -1414,7 +1416,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.75...HEAD
+[0.7.75]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...v0.7.75
 [0.7.74]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...v0.7.74
 [0.7.73]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.72...v0.7.73
 [0.7.72]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.71...v0.7.72
