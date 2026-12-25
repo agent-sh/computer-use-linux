@@ -375,6 +375,16 @@ pub async fn snapshot_tree(
     .nodes)
 }
 
+/// What a window the compositor listed gives to find its app by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AppLookup {
+    /// The window title, compared with the names of windows.
+    Title(String),
+    /// The class or app id of a window without a title, compared with the
+    /// names of applications.
+    App(String),
+}
+
 /// How much of the tree a snapshot reads.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TreeLimits {
@@ -392,14 +402,14 @@ pub(crate) struct TreeLimits {
 /// `window_title`, an app root that exposes several windows (Chromium puts
 /// every browser window under one application) is read only through the
 /// window whose name matches it; its other children stay.
-/// `window_title_lookup` is the title of a window the compositor listed: it
+/// `window_lookup` is taken from a window the compositor listed: it
 /// finds the window's app when `target_pid` owns no root, or when the window
 /// has no pid and there is no app name to go by.
 pub(crate) async fn snapshot_accessibility_tree(
     app_name_or_bundle_identifier: Option<&str>,
     target_pid: Option<u32>,
     window_title: Option<&str>,
-    window_title_lookup: Option<&str>,
+    window_lookup: Option<&AppLookup>,
     limits: TreeLimits,
 ) -> Result<AccessibilitySnapshot> {
     let (max_nodes, max_depth) = snapshot_limits(Some(limits.max_nodes), Some(limits.max_depth));
@@ -420,7 +430,7 @@ pub(crate) async fn snapshot_accessibility_tree(
             window_title
                 .map(str::trim)
                 .filter(|title| !title.is_empty()),
-            window_title_lookup,
+            window_lookup,
             limits,
             stop_reading,
         ),
@@ -433,7 +443,7 @@ async fn snapshot_tree_inner(
     app_name_or_bundle_identifier: Option<&str>,
     target_pid: Option<u32>,
     window_title: Option<&str>,
-    window_title_lookup: Option<&str>,
+    window_lookup: Option<&AppLookup>,
     limits: TreeLimits,
     stop_reading: Instant,
 ) -> Result<AccessibilitySnapshot> {
@@ -455,7 +465,7 @@ async fn snapshot_tree_inner(
         roots,
         app_name_or_bundle_identifier,
         target_pid,
-        window_title_lookup,
+        window_lookup,
         &mut remaining_filter_reads,
     )
     .await;
@@ -2482,7 +2492,7 @@ async fn select_roots(
     roots: Vec<ObjectRefOwned>,
     app_name_or_bundle_identifier: Option<&str>,
     target_pid: Option<u32>,
-    window_title_lookup: Option<&str>,
+    window_lookup: Option<&AppLookup>,
     remaining_child_reads: &mut usize,
 ) -> SelectedRoots {
     let needle = app_name_needle(app_name_or_bundle_identifier);
@@ -2533,9 +2543,9 @@ async fn select_roots(
             // A listed window's pid can own no root: a Flatpak app registers
             // through xdg-dbus-proxy. Its title then finds the root, and the
             // tree records no pid, so element calls check each node's owner.
-            if let Some(title) = app_name_needle(window_title_lookup) {
+            if let Some(lookup) = window_lookup {
                 let selected =
-                    titled_roots(conn, non_pid_matches, &title, remaining_child_reads).await;
+                    looked_up_roots(conn, non_pid_matches, lookup, remaining_child_reads).await;
                 if !selected.is_empty() {
                     return SelectedRoots {
                         roots: selected,
@@ -2560,8 +2570,8 @@ async fn select_roots(
     }
 
     let Some(needle) = needle.as_deref() else {
-        if let Some(title) = app_name_needle(window_title_lookup) {
-            let selected = titled_roots(conn, remaining, &title, remaining_child_reads).await;
+        if let Some(lookup) = window_lookup {
+            let selected = looked_up_roots(conn, remaining, lookup, remaining_child_reads).await;
             return SelectedRoots {
                 app_filter_matched: !selected.is_empty(),
                 roots: selected,
@@ -2680,20 +2690,31 @@ async fn root_name_match(
     }
 }
 
-/// The app roots of a window the compositor titled `title` (lower case): those
-/// with a window of exactly that name. Nothing else ties the window to an app
-/// here, so a name that is only a part of the title, or an app named like it,
-/// can belong to any other window.
-async fn titled_roots(
+/// The app roots of a window the compositor listed: those with a window of
+/// exactly its title, or, for a window without one, those that have its class
+/// as a word of their name. Nothing else ties the window to an app here, so a
+/// name that is only a part of the title, or an app named like the title, can
+/// belong to any other window.
+async fn looked_up_roots(
     conn: &AccessibilityConnection,
     roots: Vec<ObjectRefOwned>,
-    title: &str,
+    lookup: &AppLookup,
     remaining_child_reads: &mut usize,
 ) -> Vec<ObjectRefOwned> {
     let mut selected = Vec::new();
     for object_ref in roots {
-        let is_title = |name: &str| name.trim().to_ascii_lowercase() == title;
-        if has_window(conn, &object_ref, is_title, remaining_child_reads).await {
+        let found = match lookup {
+            AppLookup::Title(title) => {
+                let title = title.trim().to_lowercase();
+                let is_title = |name: &str| name.trim().to_lowercase() == title;
+                has_window(conn, &object_ref, is_title, remaining_child_reads).await
+            }
+            AppLookup::App(app) => {
+                let app = app.trim().to_ascii_lowercase();
+                root_name_match(conn, &object_ref, &app).await == NameMatch::Whole
+            }
+        };
+        if found {
             selected.push(object_ref);
         }
     }
@@ -4379,7 +4400,7 @@ mod tests {
             roots.clone(),
             None,
             Some(u32::MAX),
-            Some("qt-app"),
+            Some(&AppLookup::Title("qt-app".into())),
             &mut budget,
         )
         .await;
@@ -4393,7 +4414,7 @@ mod tests {
             roots.clone(),
             None,
             Some(pid),
-            Some("no such window"),
+            Some(&AppLookup::Title("no such window".into())),
             &mut budget,
         )
         .await;
@@ -4405,7 +4426,7 @@ mod tests {
             roots,
             None,
             Some(u32::MAX),
-            Some("no such window"),
+            Some(&AppLookup::Title("no such window".into())),
             &mut budget,
         )
         .await;
@@ -4856,7 +4877,7 @@ mod tests {
             roots.clone(),
             None,
             Some(u32::MAX),
-            Some("MyApp"),
+            Some(&AppLookup::Title("MyApp".into())),
             &mut budget,
         )
         .await;
@@ -4866,7 +4887,7 @@ mod tests {
             vec![terminal.clone()],
             None,
             Some(u32::MAX),
-            Some("MyApp"),
+            Some(&AppLookup::Title("MyApp".into())),
             &mut budget,
         )
         .await;
@@ -4882,8 +4903,15 @@ mod tests {
         ] {
             for pid in [None, Some(u32::MAX)] {
                 let mut budget = MAX_DISCOVERY_CHILD_READS;
-                let selected =
-                    select_roots(&conn, roots.clone(), None, pid, Some(title), &mut budget).await;
+                let selected = select_roots(
+                    &conn,
+                    roots.clone(),
+                    None,
+                    pid,
+                    Some(&AppLookup::Title(title.into())),
+                    &mut budget,
+                )
+                .await;
                 assert_eq!(selected.roots, vec![expected.clone()], "{title} {pid:?}");
                 assert!(selected.scoped);
             }
@@ -4893,12 +4921,45 @@ mod tests {
         for title in ["Terminal - Something", "ptyxis", "no such window"] {
             for pid in [None, Some(u32::MAX)] {
                 let mut budget = MAX_DISCOVERY_CHILD_READS;
-                let selected =
-                    select_roots(&conn, roots.clone(), None, pid, Some(title), &mut budget).await;
+                let selected = select_roots(
+                    &conn,
+                    roots.clone(),
+                    None,
+                    pid,
+                    Some(&AppLookup::Title(title.into())),
+                    &mut budget,
+                )
+                .await;
                 assert!(selected.roots.is_empty(), "{title} {pid:?}");
                 assert!(selected.scoped);
             }
         }
+        // A window without a title is found by its class among app names.
+        let class = AppLookup::App("Firefox".into());
+        let mut budget = MAX_DISCOVERY_CHILD_READS;
+        let selected = select_roots(
+            &conn,
+            roots.clone(),
+            None,
+            Some(u32::MAX),
+            Some(&class),
+            &mut budget,
+        )
+        .await;
+        assert_eq!(selected.roots, vec![roots[5].clone()]);
+        // A window titled like the class is another app's.
+        let class = AppLookup::App("Untitled".into());
+        let selected = select_roots(
+            &conn,
+            roots.clone(),
+            None,
+            Some(u32::MAX),
+            Some(&class),
+            &mut budget,
+        )
+        .await;
+        assert!(selected.roots.is_empty());
+
         // A menu is no window.
         let selected = select_roots(
             &conn,

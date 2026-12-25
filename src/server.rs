@@ -3,7 +3,7 @@ use crate::atspi_tree::{
     object_ref_application_pid, object_ref_owner_pid, object_ref_scrolled_view_extents,
     object_ref_window_extents, perform_action as invoke_accessibility_action, perform_named_action,
     probe_focused_element, set_element_value, snapshot_accessibility_tree, AccessibilityAction,
-    AccessibilityNode, AccessibleAppSummary, Bounds, EditableTextSetOutcome, FocusProbe,
+    AccessibilityNode, AccessibleAppSummary, AppLookup, Bounds, EditableTextSetOutcome, FocusProbe,
     FocusedElementSummary, FocusedTextInsert, TreeLimits, ValueSetInvocation,
 };
 use crate::diagnostics::{
@@ -1193,17 +1193,15 @@ impl ComputerUseLinux {
                 // A listed window is alive even when its pid owns no AT-SPI
                 // root (a Flatpak app behind xdg-dbus-proxy); its title finds it.
                 let window_pid = window_context.as_ref().and_then(|window| window.pid);
-                let window_title_lookup = pidless_window_title.or_else(|| {
-                    accessibility_filter_candidates(window_context.as_ref())
-                        .into_iter()
-                        .next()
-                        .filter(|_| window_pid.is_some() && window_pid == target_pid)
+                let window_lookup = window_lookup(window_context.as_ref()).filter(|_| {
+                    pidless_window_title.is_some()
+                        || (window_pid.is_some() && window_pid == target_pid)
                 });
                 match snapshot_accessibility_tree(
                     app_filter.as_deref(),
                     target_pid,
                     window_title.as_deref(),
-                    window_title_lookup.as_deref(),
+                    window_lookup.as_ref(),
                     TreeLimits {
                         max_nodes,
                         max_depth,
@@ -8201,30 +8199,12 @@ impl ComputerUseLinux {
             // Flatpak app registers through xdg-dbus-proxy) its title finds
             // the root instead. A bound element owner gets no such fallback.
             let window_pid = resolved_window.as_ref().and_then(|window| window.pid);
-            let candidates = accessibility_filter_candidates(resolved_window.as_ref());
-            // A window without a pid is found by its title as well.
-            let titled = resolved_window
-                .as_ref()
-                .is_some_and(|window| trimmed_nonempty(window.title.as_deref()).is_some());
-            let window_title_lookup = candidates
-                .first()
-                .filter(|_| {
-                    if target_pid.is_none() {
-                        titled
-                    } else {
-                        !bound && window_pid == target_pid
-                    }
-                })
-                .cloned();
-            let app_filter = if target_pid.is_none() && !titled {
-                candidates.into_iter().next()
-            } else {
-                None
-            };
+            // A window without a pid is found the same way.
+            let window_lookup = window_lookup(resolved_window.as_ref())
+                .filter(|_| target_pid.is_none() || (!bound && window_pid == target_pid));
             let accessibility_target_requested = target.is_some_and(WindowTarget::has_target)
                 || target_pid.is_some()
-                || app_filter.is_some()
-                || window_title_lookup.is_some();
+                || window_lookup.is_some();
             let (max_nodes, max_depth) = crate::atspi_tree::snapshot_limits(None, None);
             let window_title = post_action_window_title(
                 target,
@@ -8242,10 +8222,10 @@ impl ComputerUseLinux {
                         .is_some_and(|target| target.window_id.is_some() || target.title.is_some())
             });
             match snapshot_accessibility_tree(
-                app_filter.as_deref(),
+                None,
                 target_pid,
                 window_title.as_deref(),
-                window_title_lookup.as_deref(),
+                window_lookup.as_ref(),
                 TreeLimits {
                     max_nodes,
                     max_depth,
@@ -12224,6 +12204,18 @@ fn select_accessibility_app_id_filter(
         return UNMATCHABLE_ACCESSIBILITY_APP_FILTER.to_string();
     }
     first.object_ref.clone()
+}
+
+/// What finds the app of a listed window that its pid does not: its title,
+/// else its class or app id.
+fn window_lookup(window: Option<&WindowInfo>) -> Option<AppLookup> {
+    if let Some(title) = window.and_then(|window| trimmed_nonempty(window.title.as_deref())) {
+        return Some(AppLookup::Title(title.to_string()));
+    }
+    accessibility_filter_candidates(window)
+        .into_iter()
+        .next()
+        .map(AppLookup::App)
 }
 
 /// Splits a filter that is the title of a window without a pid from an app
