@@ -24052,20 +24052,33 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
         let address = env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
         let other = zbus::connection::Builder::address(address.as_str())
             .unwrap()
-            .serve_at(
-                ROOT_PATH,
-                FixtureAccessible {
-                    name: "Other app".to_string(),
-                    role: "application",
-                    children: Vec::new(),
-                    has_action: false,
-                    application: None,
-                },
-            )
-            .unwrap()
             .build()
             .await
             .unwrap();
+        let window_path = "/org/a11y/atspi/accessible/window";
+        let window_ref = (
+            other.unique_name().unwrap().to_string(),
+            window_path.try_into().unwrap(),
+        );
+        for (path, name, role, children) in [
+            (window_path, "Other app", "frame", Vec::new()),
+            (ROOT_PATH, "other", "application", vec![window_ref]),
+        ] {
+            other
+                .object_server()
+                .at(
+                    path,
+                    FixtureAccessible {
+                        name: name.to_string(),
+                        role,
+                        children,
+                        has_action: false,
+                        application: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
         let roots = env::var("CUL_PID_FIXTURE_ROOTS").unwrap();
         let children = roots
             .split(',')
@@ -24184,7 +24197,7 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
             .iter()
             .map(|node| node["name"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(names, ["Other app"], "{proxied}");
+        assert_eq!(names, ["other", "Other app"], "{proxied}");
         assert_eq!(server.last_snapshot.lock().unwrap().pid, None);
         assert!(!proxied["message"]
             .as_str()
@@ -24206,7 +24219,7 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
             .await;
         assert_eq!(
             observation.accessibility_tree_raw_count,
-            Some(1),
+            Some(2),
             "{observation:?}; {notes:?}"
         );
         assert_eq!(server.last_snapshot.lock().unwrap().pid, None);
@@ -24232,7 +24245,7 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
             .await;
         assert_eq!(
             observation.accessibility_tree_raw_count,
-            Some(1),
+            Some(2),
             "{observation:?}; {notes:?}"
         );
 
@@ -24551,9 +24564,9 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
                 .map(|node| node["name"].as_str().unwrap())
                 .collect::<Vec<_>>();
             let expected = if window_targeted {
-                vec!["Other app", "Window 1", "Popup action"]
+                vec!["other", "Window 1", "Popup action"]
             } else {
-                vec!["Other app", "Window 1", "Window 3", "Popup action"]
+                vec!["other", "Window 1", "Window 3", "Popup action"]
             };
             assert_eq!(names, expected);
             assert_eq!(std::fs::read_to_string(&windows_path).unwrap(), "");
@@ -24610,7 +24623,7 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
             .iter()
             .map(|node| node["name"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(names, ["Other app", "Window 1", "Popup action"]);
+        assert_eq!(names, ["other", "Window 1", "Popup action"]);
         assert_eq!(
             server.last_snapshot.lock().unwrap().window_scope.as_deref(),
             Some("Window 1")

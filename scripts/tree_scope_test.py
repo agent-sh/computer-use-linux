@@ -75,7 +75,8 @@ class Server:
 
 
 def check(server):
-    expected = {'Window A', 'Window B', 'dev: ~/myapp', 'dev: ~/other', 'MyApp'}
+    expected = {'Window A', 'Window B', 'dev: ~/myapp', 'dev: ~/other', 'MyApp',
+                'Window A - Something'}
     deadline = time.monotonic() + START_TIMEOUT
     while True:
         listing = server.call('list_windows')
@@ -103,9 +104,10 @@ def check(server):
     assert 'fixture-term' in state['message'], state['message']
 
     # A window whose app is not on the accessibility bus gets no other app's tree.
-    state, marks = server.state(window_id=windows['MyApp'])
-    assert marks == [], (marks, state['message'])
-    assert not state.get('accessibility_tree'), state['accessibility_tree']
+    for title in ('MyApp', 'Window A - Something'):
+        state, marks = server.state(window_id=windows[title])
+        assert marks == [], (title, marks, state['message'])
+        assert not state.get('accessibility_tree'), state['accessibility_tree']
 
 
 def session(binary):
@@ -122,7 +124,8 @@ def session(binary):
             ('dev.fixture.Vault', 'fixture-vault', ['Window A=MARK_A', 'Window B=MARK_B'], {}),
             ('dev.fixture.Term', 'fixture-term',
              ['dev: ~/myapp=MARK_TERM_1', 'dev: ~/other=MARK_TERM_2'], {}),
-            ('dev.fixture.Silent', 'fixture-silent', ['MyApp=MARK_SILENT'], {'GTK_A11Y': 'none'}),
+            ('dev.fixture.Silent', 'fixture-silent', 
+             ['MyApp=MARK_SILENT', 'Window A - Something=MARK_SILENT'], {'GTK_A11Y': 'none'}),
         ]:
             running.append(subprocess.Popen(
                 [sys.executable, __file__, '--app', app_id, name, *windows],

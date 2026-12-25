@@ -993,36 +993,19 @@ async fn windows_titled(
 
 /// Which app root children (`(role, name)`) stay when the root was found
 /// through a window title that contains `needle` (lower case): every child
-/// that is not a named top-level window without it.
+/// that is not a named top-level window without it. Beside a `frame`, a named
+/// `window` is a popup and stays, as in `kept_beside_window`.
 fn kept_for_window_needle(children: &[(String, Option<String>)], needle: &str) -> Vec<bool> {
+    let window_is_top_level = children.iter().all(|(role, _)| role != "frame");
     children
         .iter()
         .map(|(role, name)| {
             let name = name.as_deref().unwrap_or_default().trim();
-            !matches!(role.as_str(), "frame" | "window")
+            !(role == "frame" || (window_is_top_level && role == "window"))
                 || name.is_empty()
                 || name.to_ascii_lowercase().contains(needle)
         })
         .collect()
-}
-
-/// How well a window `name` fits the compositor's `title` (lower case), higher
-/// is better: the same text first, then the longest name that the title
-/// decorates, as `matching_window` reads Chromium's "PlanetScale - Chromium
-/// (Profile 1)". `None` when it is another window.
-fn title_rank(name: &str, title: &str) -> Option<usize> {
-    let name = name.trim().to_ascii_lowercase();
-    if name.is_empty() {
-        return None;
-    }
-    let rest = title.strip_prefix(&name)?;
-    if rest.is_empty() {
-        return Some(usize::MAX);
-    }
-    [" (", " - ", " \u{2014} "]
-        .iter()
-        .any(|decoration| rest.starts_with(decoration))
-        .then_some(name.len())
 }
 
 /// Whether `name` holds `needle` (lower case) as whole words: "Google Chrome"
@@ -2623,9 +2606,10 @@ async fn select_roots(
         };
     }
 
+    let has_needle = |name: &str| name.to_ascii_lowercase().contains(needle);
     let mut selected = Vec::new();
     for object_ref in unnamed {
-        if child_matches(conn, &object_ref, needle, remaining_child_reads).await {
+        if has_window(conn, &object_ref, has_needle, remaining_child_reads).await {
             selected.push(object_ref);
         }
     }
@@ -2640,7 +2624,7 @@ async fn select_roots(
     }
 }
 
-/// Whether an app root, or one of its first children, carries `needle`. For
+/// Whether an app root, or one of its first windows, carries `needle`. For
 /// roots that are already the target's own, such as those of its pid.
 async fn root_matches(
     conn: &AccessibilityConnection,
@@ -2649,7 +2633,13 @@ async fn root_matches(
     remaining_child_reads: &mut usize,
 ) -> bool {
     root_name_match(conn, object_ref, needle).await != NameMatch::None
-        || child_matches(conn, object_ref, needle, remaining_child_reads).await
+        || has_window(
+            conn,
+            object_ref,
+            |name| name.to_ascii_lowercase().contains(needle),
+            remaining_child_reads,
+        )
+        .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2690,12 +2680,32 @@ async fn root_name_match(
     }
 }
 
-/// Whether one of an app root's first children, usually its windows, has
-/// `needle` in its name.
-async fn child_matches(
+/// The app roots of a window the compositor titled `title` (lower case): those
+/// with a window of exactly that name. Nothing else ties the window to an app
+/// here, so a name that is only a part of the title, or an app named like it,
+/// can belong to any other window.
+async fn titled_roots(
+    conn: &AccessibilityConnection,
+    roots: Vec<ObjectRefOwned>,
+    title: &str,
+    remaining_child_reads: &mut usize,
+) -> Vec<ObjectRefOwned> {
+    let mut selected = Vec::new();
+    for object_ref in roots {
+        let is_title = |name: &str| name.trim().to_ascii_lowercase() == title;
+        if has_window(conn, &object_ref, is_title, remaining_child_reads).await {
+            selected.push(object_ref);
+        }
+    }
+    selected
+}
+
+/// Whether one of an app root's first children is a window whose name
+/// satisfies `matches`.
+async fn has_window(
     conn: &AccessibilityConnection,
     object_ref: &ObjectRefOwned,
-    needle: &str,
+    matches: impl Fn(&str) -> bool,
     remaining_child_reads: &mut usize,
 ) -> bool {
     let Ok(proxy) = open_accessible(conn, object_ref).await else {
@@ -2706,57 +2716,16 @@ async fn child_matches(
         .map(|batch| batch.items)
         .unwrap_or_default()
     {
-        let Ok(child_proxy) = open_accessible(conn, &child_ref).await else {
+        let Ok(child) = open_accessible(conn, &child_ref).await else {
             continue;
         };
-        let name = child_proxy.name().await.unwrap_or_default();
-        if name.to_ascii_lowercase().contains(needle) {
+        if matches(&child.name().await.unwrap_or_default())
+            && is_window_role(&role_name(&child).await)
+        {
             return true;
         }
     }
-
     false
-}
-
-/// The app roots of a window the compositor titled `title` (lower case): those
-/// with the window whose name fits it best, else those that have that name
-/// themselves. A title that only contains a name is another window, such as a
-/// terminal that shows it.
-async fn titled_roots(
-    conn: &AccessibilityConnection,
-    roots: Vec<ObjectRefOwned>,
-    title: &str,
-    remaining_child_reads: &mut usize,
-) -> Vec<ObjectRefOwned> {
-    let mut best = 0;
-    let mut ranked = Vec::new();
-    for object_ref in roots {
-        let Ok(proxy) = open_accessible(conn, &object_ref).await else {
-            continue;
-        };
-        let mut rank = None;
-        for child_ref in children_up_to(&proxy, ROOT_MATCH_CHILD_LIMIT, remaining_child_reads)
-            .await
-            .map(|batch| batch.items)
-            .unwrap_or_default()
-        {
-            if let Ok(child) = open_accessible(conn, &child_ref).await {
-                rank = rank.max(title_rank(&child.name().await.unwrap_or_default(), title));
-            }
-        }
-        if rank.is_none() {
-            let name = proxy.name().await.unwrap_or_default();
-            rank = (name.trim().to_ascii_lowercase() == title).then_some(0);
-        }
-        if let Some(rank) = rank {
-            best = best.max(rank);
-            ranked.push((rank, object_ref));
-        }
-    }
-    ranked
-        .into_iter()
-        .filter_map(|(rank, object_ref)| (rank == best).then_some(object_ref))
-        .collect()
 }
 
 async fn read_app_summary(
@@ -3571,6 +3540,7 @@ mod tests {
     }
 
     struct FakeAccessible {
+        role: atspi::Role,
         name: String,
         children: Vec<(String, OwnedObjectPath)>,
         has_action: bool,
@@ -3578,6 +3548,14 @@ mod tests {
 
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl FakeAccessible {
+        fn get_role(&self) -> u32 {
+            self.role as u32
+        }
+
+        fn get_role_name(&self) -> &str {
+            self.role.name()
+        }
+
         #[zbus(property)]
         fn child_count(&self) -> i32 {
             self.children.len() as i32
@@ -4338,6 +4316,7 @@ mod tests {
                     .serve_at(
                         root_path,
                         FakeAccessible {
+                            role: atspi::Role::Application,
                             name: "qt-app".into(),
                             children,
                             has_action: false,
@@ -4394,8 +4373,7 @@ mod tests {
         assert!(selected.scoped);
         assert!(!selected.app_filter_matched);
 
-        // A listed window whose pid owns no root (a Flatpak app behind
-        // xdg-dbus-proxy) finds the root by name. No pid is recorded.
+        // An app named like a listed window's title is not that window's app.
         let selected = select_roots(
             &conn,
             roots.clone(),
@@ -4405,12 +4383,11 @@ mod tests {
             &mut budget,
         )
         .await;
-        assert_eq!(selected.roots, roots);
+        assert!(selected.roots.is_empty());
         assert_eq!(selected.pid, None);
         assert!(selected.scoped);
-        assert!(selected.app_filter_matched);
 
-        // The name is a fallback only: the pid's own roots win.
+        // The title is a fallback only: the pid's own roots win.
         let selected = select_roots(
             &conn,
             roots.clone(),
@@ -4450,6 +4427,7 @@ mod tests {
             .serve_at(
                 child_path,
                 FakeAccessible {
+                    role: atspi::Role::Application,
                     name: "WebKit page".into(),
                     children: Vec::new(),
                     has_action: true,
@@ -4467,6 +4445,7 @@ mod tests {
             .serve_at(
                 "/org/a11y/atspi/accessible/root",
                 FakeAccessible {
+                    role: atspi::Role::Application,
                     name: "GTK socket".into(),
                     has_action: false,
                     children: vec![
@@ -4741,14 +4720,17 @@ mod tests {
         let terminal = app_children(&[
             ("frame", "dev@host: ~/myapp"),
             ("frame", "dev@host: ~/secrets"),
-            ("window", "vim notes.txt"),
+            ("window", "Bookmarks"),
             ("frame", ""),
             ("dialog", "Preferences"),
         ]);
         assert_eq!(
             kept_for_window_needle(&terminal, "myapp"),
-            [true, false, false, true, true]
+            [true, false, true, true, true]
         );
+        // Without a `frame`, a named `window` is one of the app's windows.
+        let gtk4 = app_children(&[("window", "myapp"), ("window", "secrets"), ("window", "")]);
+        assert_eq!(kept_for_window_needle(&gtk4, "myapp"), [true, false, true]);
     }
 
     #[test]
@@ -4760,19 +4742,6 @@ mod tests {
         ]);
         let chosen = matching_window(&gtk4, "Preferences").unwrap();
         assert_eq!(kept_beside_window(&gtk4, chosen), [false, false, true]);
-    }
-
-    #[test]
-    fn a_compositor_title_ranks_window_names_whole_then_decorated() {
-        assert_eq!(title_rank("MyApp", "myapp"), Some(usize::MAX));
-        assert_eq!(title_rank(" Calculator ", "calculator"), Some(usize::MAX));
-        let title = "docs - settings (profile 1)";
-        assert!(title_rank("Docs - Settings", title) > title_rank("Docs", title));
-        assert!(title_rank("Docs", title).is_some());
-        // A title that only contains the name is another window.
-        assert_eq!(title_rank("dev@host: ~/myapp", "myapp"), None);
-        assert_eq!(title_rank("myapp - notes", "myapp"), None);
-        assert_eq!(title_rank("", "myapp"), None);
     }
 
     #[test]
@@ -4791,14 +4760,24 @@ mod tests {
         // An app named for what it is, and a terminal whose windows show the
         // other app's name in their titles.
         let mut peers = Vec::new();
-        for (app, titles) in [
-            ("myapp", vec!["MyApp"]),
-            ("ptyxis", vec!["dev@host: ~/myapp", "dev@host: ~/secrets"]),
-            ("code", vec!["main.rs"]),
-            ("console", vec!["code"]),
-            ("Terminal", vec!["Terminal"]),
-            ("Firefox", vec!["Terminal - Wikipedia"]),
-            ("ghostcode", vec!["Untitled"]),
+        let frame = atspi::Role::Frame;
+        for (app, role, titles) in [
+            ("myapp", frame, vec!["MyApp"]),
+            (
+                "ptyxis",
+                frame,
+                vec!["dev@host: ~/myapp", "dev@host: ~/secrets"],
+            ),
+            ("code", frame, vec!["main.rs"]),
+            ("console", frame, vec!["code"]),
+            ("Terminal", frame, vec!["Terminal"]),
+            (
+                "Firefox",
+                frame,
+                vec!["Terminal - Wikipedia \u{2014} Mozilla Firefox"],
+            ),
+            ("ghostcode", frame, vec!["Untitled"]),
+            ("panel", atspi::Role::Menu, vec!["Signal"]),
         ] {
             let peer = zbus::connection::Builder::address(bus.address())
                 .unwrap()
@@ -4813,6 +4792,7 @@ mod tests {
                     .at(
                         path.as_str(),
                         FakeAccessible {
+                            role,
                             name: title.into(),
                             children: Vec::new(),
                             has_action: false,
@@ -4826,6 +4806,7 @@ mod tests {
                 .at(
                     root_path,
                     FakeAccessible {
+                        role: atspi::Role::Application,
                         name: app.into(),
                         children,
                         has_action: false,
@@ -4893,8 +4874,8 @@ mod tests {
         assert!(selected.scoped);
         assert!(!selected.app_filter_matched);
 
-        // The window's title goes before an app that is named like it, and
-        // the best title before a shorter one, with or without a pid.
+        // Only a window with exactly that title counts: not an app that is
+        // named like it, nor a window named like the start of it.
         for (title, expected) in [
             ("code", &roots[3]),
             ("Terminal - Wikipedia \u{2014} Mozilla Firefox", &roots[5]),
@@ -4907,18 +4888,28 @@ mod tests {
                 assert!(selected.scoped);
             }
         }
-        // A listed window that no app has must not widen to the desktop.
+        // A listed window whose app is not there gets no other app's tree,
+        // and does not widen to the desktop.
+        for title in ["Terminal - Something", "ptyxis", "no such window"] {
+            for pid in [None, Some(u32::MAX)] {
+                let mut budget = MAX_DISCOVERY_CHILD_READS;
+                let selected =
+                    select_roots(&conn, roots.clone(), None, pid, Some(title), &mut budget).await;
+                assert!(selected.roots.is_empty(), "{title} {pid:?}");
+                assert!(selected.scoped);
+            }
+        }
+        // A menu is no window.
         let selected = select_roots(
             &conn,
             roots.clone(),
+            Some("signal"),
             None,
             None,
-            Some("no such window"),
             &mut budget,
         )
         .await;
         assert!(selected.roots.is_empty());
-        assert!(selected.scoped);
 
         // An app name goes to the app that has it as a word, not to one that
         // has it inside another word, and never to every root by its role.
