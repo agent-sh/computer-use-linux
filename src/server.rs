@@ -1079,8 +1079,8 @@ impl ComputerUseLinux {
         let app_filter = self
             .resolve_accessibility_app_filter(&params, window_context.as_ref(), window_enumerated)
             .await;
-        let (app_filter, pidless_window_title) =
-            split_window_title_filter(app_filter, &params, window_context.as_ref());
+        let (app_filter, pidless_window_filter) =
+            split_window_filter(app_filter, &params, window_context.as_ref());
         let mut screenshot_captured = None;
         let mut capture_note = None;
         // A path that cannot be written is reported without a capture.
@@ -1194,7 +1194,7 @@ impl ComputerUseLinux {
                 // root (a Flatpak app behind xdg-dbus-proxy); its title finds it.
                 let window_pid = window_context.as_ref().and_then(|window| window.pid);
                 let window_lookup = window_lookup(window_context.as_ref()).filter(|_| {
-                    pidless_window_title.is_some()
+                    pidless_window_filter.is_some()
                         || (window_pid.is_some() && window_pid == target_pid)
                 });
                 match snapshot_accessibility_tree(
@@ -12218,17 +12218,18 @@ fn window_lookup(window: Option<&WindowInfo>) -> Option<AppLookup> {
         .map(AppLookup::App)
 }
 
-/// Splits a filter that is the title of a window without a pid from an app
-/// name: `(app name, window title)`. A title is compared with window names,
-/// since an app can have the name that another app's window shows.
-fn split_window_title_filter(
+/// Splits a filter that came from a window without a pid, its title or class,
+/// from an app name: `(app name, from the window)`. The window's own text goes
+/// through `window_lookup`, since another app can have the name that a window
+/// shows.
+fn split_window_filter(
     app_filter: Option<String>,
     params: &GetAppStateParams,
     window: Option<&WindowInfo>,
 ) -> (Option<String>, Option<String>) {
     let explicit = trimmed_nonempty(params.app_name_or_bundle_identifier.as_deref()).is_some();
-    let title = window.and_then(|window| trimmed_nonempty(window.title.as_deref()));
-    if !explicit && app_filter.is_some() && app_filter.as_deref() == title {
+    let from_window = accessibility_filter_candidates(window).into_iter().next();
+    if !explicit && app_filter.is_some() && app_filter == from_window {
         (None, app_filter)
     } else {
         (app_filter, None)
@@ -19843,7 +19844,7 @@ esac
         // The title of a pidless window is looked up among window names; the
         // same text given as an app name stays an app name.
         assert_eq!(
-            split_window_title_filter(filter.clone(), &params, Some(&pidless)),
+            split_window_filter(filter.clone(), &params, Some(&pidless)),
             (None, Some("Qt app".to_string()))
         );
         let named: GetAppStateParams = serde_json::from_value(
@@ -19851,11 +19852,22 @@ esac
         )
         .unwrap();
         assert_eq!(
-            split_window_title_filter(filter, &named, Some(&pidless)),
+            split_window_filter(filter, &named, Some(&pidless)),
             (Some("Qt app".to_string()), None)
         );
 
+        // So is the class of one without a title.
         pidless.title = None;
+        pidless.wm_class = Some("code".to_string());
+        assert_eq!(
+            split_window_filter(Some("code".to_string()), &params, Some(&pidless)),
+            (None, Some("code".to_string()))
+        );
+        assert_eq!(
+            window_lookup(Some(&pidless)),
+            Some(AppLookup::App("code".to_string()))
+        );
+
         pidless.app_id = None;
         pidless.wm_class = None;
         let filter = backend
