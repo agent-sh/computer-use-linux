@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `get_app_state` with a window target narrows GTK 4 apps to that window. GTK 4 gives a top-level window the AT-SPI role `window`, and narrowing knew only `frame`, so the app's other windows stayed in the tree. Thanks to [@RolittapesReal](https://github.com/RolittapesReal).
+- An app name selects the application that has it as a word of its name, then one that has it inside another word. A window title counts only when no application has the name: the tree then holds just the windows with that title. The message says which application was found when its name is not the one asked for. Thanks to [@lunetics](https://github.com/lunetics).
+- A window that cannot be tied to an AT-SPI application by its process (a Flatpak app behind xdg-dbus-proxy, or a compositor that gives no pid) finds it by the window's title: the same title first, then the longest name that the title extends. A part of another title no longer matches, and with no match the tree is empty.
+
 ## [0.7.76] - 2026-12-24
 
 ### Added

@@ -91,7 +91,11 @@ which also gates release artifacts. To run it locally after building the binary:
 
 ```bash
 /usr/bin/python3 scripts/x11_pointer_test.py target/debug/computer-use-linux
+/usr/bin/python3 scripts/tree_scope_test.py target/debug/computer-use-linux
 ```
+
+The tree scope fixture requires Xvfb, openbox, wmctrl, `dbus-run-session`,
+at-spi2-core and GTK 4 PyGObject.
 
 The X11 fixture requires Xvfb, xdotool, bubblewrap, strace, `dbus-run-session`
 and GTK 3 PyGObject (`python3-gi` and `gir1.2-gtk-3.0` on Debian/Ubuntu).

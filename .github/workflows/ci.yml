@@ -112,7 +112,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libdbus-1-dev pkg-config dbus-daemon python3-gi gir1.2-gtk-3.0 \
-            xvfb xdotool bubblewrap strace
+            xvfb xdotool bubblewrap strace \
+            gir1.2-gtk-4.0 openbox wmctrl at-spi2-core
       - run: cargo build --locked
       - run: scripts/mcp_safety_check.py --binary target/debug/computer-use-linux
       - run: scripts/check_plugins.sh --binary target/debug/computer-use-linux
@@ -125,6 +126,9 @@ jobs:
       - name: Test native X11 pointer input on private displays
         timeout-minutes: 2
         run: /usr/bin/python3 scripts/x11_pointer_test.py target/debug/computer-use-linux
+      - name: Test accessibility tree scoping on a private display
+        timeout-minutes: 2
+        run: /usr/bin/python3 scripts/tree_scope_test.py target/debug/computer-use-linux
 
   agent-config:
     name: agnix

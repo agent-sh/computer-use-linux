@@ -1079,6 +1079,8 @@ impl ComputerUseLinux {
         let app_filter = self
             .resolve_accessibility_app_filter(&params, window_context.as_ref(), window_enumerated)
             .await;
+        let (app_filter, pidless_window_title) =
+            split_window_title_filter(app_filter, &params, window_context.as_ref());
         let mut screenshot_captured = None;
         let mut capture_note = None;
         // A path that cannot be written is reported without a capture.
@@ -1166,6 +1168,7 @@ impl ComputerUseLinux {
         let mut accessibility_tree_truncated = false;
         let mut shell_only_note = None;
         let mut unmatched_pid_note = None;
+        let mut app_name_note = None;
         let mut window_scope = None;
         let mut interactive_note = None;
         let detail = params
@@ -1190,15 +1193,17 @@ impl ComputerUseLinux {
                 // A listed window is alive even when its pid owns no AT-SPI
                 // root (a Flatpak app behind xdg-dbus-proxy); its title finds it.
                 let window_pid = window_context.as_ref().and_then(|window| window.pid);
-                let pid_fallback_name = accessibility_filter_candidates(window_context.as_ref())
-                    .into_iter()
-                    .next()
-                    .filter(|_| window_pid.is_some() && window_pid == target_pid);
+                let window_title_lookup = pidless_window_title.or_else(|| {
+                    accessibility_filter_candidates(window_context.as_ref())
+                        .into_iter()
+                        .next()
+                        .filter(|_| window_pid.is_some() && window_pid == target_pid)
+                });
                 match snapshot_accessibility_tree(
                     app_filter.as_deref(),
                     target_pid,
                     window_title.as_deref(),
-                    pid_fallback_name.as_deref(),
+                    window_title_lookup.as_deref(),
                     TreeLimits {
                         max_nodes,
                         max_depth,
@@ -1213,6 +1218,10 @@ impl ComputerUseLinux {
                             target_pid,
                             snapshot.root_pid,
                             snapshot.app_filter_matched,
+                        );
+                        app_name_note = app_name_match_note(
+                            params.app_name_or_bundle_identifier.as_deref(),
+                            &snapshot,
                         );
                         tree_scoped = snapshot.scoped;
                         tree_root_pid = snapshot.root_pid;
@@ -1383,8 +1392,12 @@ impl ComputerUseLinux {
         }
         if let Some(window) = window_scope {
             message.push_str(&format!(
-                " The app exposes several windows; the tree covers only the window named {window:?}."
+                " The app exposes several windows; the tree covers the window named {window:?} with the app's dialogs and popups, and leaves out its other windows."
             ));
+        }
+        if let Some(note) = app_name_note {
+            message.push(' ');
+            message.push_str(&note);
         }
         if let Some(note) = interactive_note {
             message.push(' ');
@@ -8189,18 +8202,29 @@ impl ComputerUseLinux {
             // the root instead. A bound element owner gets no such fallback.
             let window_pid = resolved_window.as_ref().and_then(|window| window.pid);
             let candidates = accessibility_filter_candidates(resolved_window.as_ref());
-            let fallback_name = candidates
+            // A window without a pid is found by its title as well.
+            let titled = resolved_window
+                .as_ref()
+                .is_some_and(|window| trimmed_nonempty(window.title.as_deref()).is_some());
+            let window_title_lookup = candidates
                 .first()
-                .filter(|_| !bound && window_pid.is_some() && window_pid == target_pid)
+                .filter(|_| {
+                    if target_pid.is_none() {
+                        titled
+                    } else {
+                        !bound && window_pid == target_pid
+                    }
+                })
                 .cloned();
-            let app_filter = if target_pid.is_none() {
+            let app_filter = if target_pid.is_none() && !titled {
                 candidates.into_iter().next()
             } else {
                 None
             };
             let accessibility_target_requested = target.is_some_and(WindowTarget::has_target)
                 || target_pid.is_some()
-                || app_filter.is_some();
+                || app_filter.is_some()
+                || window_title_lookup.is_some();
             let (max_nodes, max_depth) = crate::atspi_tree::snapshot_limits(None, None);
             let window_title = post_action_window_title(
                 target,
@@ -8221,7 +8245,7 @@ impl ComputerUseLinux {
                 app_filter.as_deref(),
                 target_pid,
                 window_title.as_deref(),
-                fallback_name.as_deref(),
+                window_title_lookup.as_deref(),
                 TreeLimits {
                     max_nodes,
                     max_depth,
@@ -10948,8 +10972,10 @@ impl ComputerUseLinux {
         } else {
             true
         };
+        // A window title that contains the name is no proof of the app.
         if !snapshot.scoped
             || !snapshot.app_filter_matched
+            || snapshot.matched_by_window_title
             || !pid_scope_matches
             || !window_scope_matches
         {
@@ -11713,6 +11739,46 @@ fn unmatched_accessibility_pid_note(
     ))
 }
 
+/// Note for a tree whose application does not have the name the caller asked
+/// for as such: it has it inside another word, or only a window title has it.
+fn app_name_match_note(
+    requested: Option<&str>,
+    snapshot: &crate::atspi_tree_impl::AccessibilitySnapshot,
+) -> Option<String> {
+    let requested = trimmed_nonempty(requested)?;
+    if requested.starts_with(':') || snapshot.root_pid.is_some() {
+        return None;
+    }
+    let found: Vec<&str> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.parent_index.is_none())
+        .map(|node| node.name.as_deref().unwrap_or_default().trim())
+        .collect();
+    let needle = requested.to_ascii_lowercase();
+    if found.is_empty()
+        || (!snapshot.matched_by_window_title
+            && found
+                .iter()
+                .any(|name| crate::atspi_tree_impl::has_whole_name(name, &needle)))
+    {
+        return None;
+    }
+    let found = found
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reason = if snapshot.matched_by_window_title {
+        "which has it in a window title, and covers only the windows with that title"
+    } else {
+        "which has it as a part of its name"
+    };
+    Some(format!(
+        "No AT-SPI application is named {requested:?}. The tree is of {found}, {reason}. If this is not the app you meant, run list_apps and pass its accessibility name."
+    ))
+}
+
 fn shell_only_accessibility_tree_note(
     nodes: &[AccessibilityNode],
     scoped: bool,
@@ -12158,6 +12224,23 @@ fn select_accessibility_app_id_filter(
         return UNMATCHABLE_ACCESSIBILITY_APP_FILTER.to_string();
     }
     first.object_ref.clone()
+}
+
+/// Splits a filter that is the title of a window without a pid from an app
+/// name: `(app name, window title)`. A title is compared with window names,
+/// since an app can have the name that another app's window shows.
+fn split_window_title_filter(
+    app_filter: Option<String>,
+    params: &GetAppStateParams,
+    window: Option<&WindowInfo>,
+) -> (Option<String>, Option<String>) {
+    let explicit = trimmed_nonempty(params.app_name_or_bundle_identifier.as_deref()).is_some();
+    let title = window.and_then(|window| trimmed_nonempty(window.title.as_deref()));
+    if !explicit && app_filter.is_some() && app_filter.as_deref() == title {
+        (None, app_filter)
+    } else {
+        (app_filter, None)
+    }
 }
 
 fn accessibility_snapshot_target_pid(
@@ -19765,6 +19848,20 @@ esac
             })
             .await;
         assert_eq!(filter.as_deref(), Some("Qt app"));
+        // The title of a pidless window is looked up among window names; the
+        // same text given as an app name stays an app name.
+        assert_eq!(
+            split_window_title_filter(filter.clone(), &params, Some(&pidless)),
+            (None, Some("Qt app".to_string()))
+        );
+        let named: GetAppStateParams = serde_json::from_value(
+            serde_json::json!({ "app_name_or_bundle_identifier": "Qt app" }),
+        )
+        .unwrap();
+        assert_eq!(
+            split_window_title_filter(filter, &named, Some(&pidless)),
+            (Some("Qt app".to_string()), None)
+        );
 
         pidless.title = None;
         pidless.app_id = None;
@@ -24710,6 +24807,7 @@ mod action_recovery_tests {
                 app_filter_matched: true,
                 truncated: false,
                 window_scope: None,
+                matched_by_window_title: false,
             },
             target_pid,
             window: None,
