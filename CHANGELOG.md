@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.77] - 2026-12-25
+
 ### Fixed
 
 - `get_app_state` with a window target narrows GTK 4 apps to that window. GTK 4 gives a top-level window the AT-SPI role `window`, and narrowing knew only `frame`, so the app's other windows stayed in the tree. Thanks to [@RolittapesReal](https://github.com/RolittapesReal).
@@ -1435,7 +1437,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.76...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.77...HEAD
+[0.7.77]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.76...v0.7.77
 [0.7.76]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.75...v0.7.76
 [0.7.75]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...v0.7.75
 [0.7.74]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.73...v0.7.74

@@ -7,7 +7,7 @@ export interface GeneratedMcpToolDefinition {
 	annotations: Record<string, unknown>;
 }
 
-export const GENERATED_SERVER_VERSION = "0.7.76";
+export const GENERATED_SERVER_VERSION = "0.7.77";
 export const GENERATED_TOOL_CATALOG_HASH = "bde72c13090a31596c8b7a14492a04abdc9d89965f49d17ec95514f7b9748a3b";
 export const GENERATED_SHELL_TOOL_CATALOG_HASH = "5d2c7d2703fbfeba711a764c28a8101d35ee066b1be03a1f267f1dbbfcd511f7";
 export const GENERATED_MCP_TOOLS =
