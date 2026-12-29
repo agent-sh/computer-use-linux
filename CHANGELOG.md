@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.78] - 2026-12-29
+
 ### Fixed
 
 - `zbus` 5.19.2, which fixes RUSTSEC-2026-0724: a D-Bus message with an unknown header field could cut the server off from the bus. `cargo audit` passes again.
-- On Hyprland, no window is reported as focused when none has the focus, for example on an empty workspace or after the last window on a workspace closed. `focused_window` named the window that had it last, and `get_app_state` returned a crop of the visible desktop as that window's screenshot, without an error. `get_app_state`, and `screenshot` with `raise_window=false`, now refuse the screenshot then, also of a window that is still visible, for example on another monitor or under an empty special workspace. Background mode captures the window itself, on Hyprland versions that support it.
+- On Hyprland, no window is reported as focused when none has the focus, for example on an empty workspace or after the last window on a workspace closed. `focused_window` named the window that had it last, and `get_app_state` returned a crop of the visible desktop as that window's screenshot, without an error. `get_app_state`, and `screenshot` with `raise_window=false`, now refuse the screenshot then, also of a window that is still visible, for example on another monitor or under an empty special workspace. Background mode captures the window itself, on Hyprland versions that support it. Thanks to [@medricz](https://github.com/medricz) ([#610](https://github.com/agent-sh/computer-use-linux/pull/610)).
 
 ## [0.7.77] - 2026-12-25
 
@@ -1442,7 +1444,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.77...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.78...HEAD
+[0.7.78]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.77...v0.7.78
 [0.7.77]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.76...v0.7.77
 [0.7.76]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.75...v0.7.76
 [0.7.75]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.74...v0.7.75
