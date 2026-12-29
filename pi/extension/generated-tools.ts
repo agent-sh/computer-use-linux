@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.78";
-export const GENERATED_TOOL_CATALOG_HASH = "bde72c13090a31596c8b7a14492a04abdc9d89965f49d17ec95514f7b9748a3b";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "5d2c7d2703fbfeba711a764c28a8101d35ee066b1be03a1f267f1dbbfcd511f7";
+export const GENERATED_TOOL_CATALOG_HASH = "f3b15c762a52f66fc3bb15a5f669c76a29e7205caf571c6e3e765d9e2c243c7b";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "5eab7f7cb8a31e166388d5ec1e9fc04c52454a60ea34745e1b86c101d27c37b7";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -1067,7 +1067,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "visible_only": {
           "default": null,
-          "description": "Below a web page, read only the controls and headings that are on screen,\nand its text fields (default false). A field that is not on screen lacks\nthe showing state. Much faster on a long page. Page text is left out:\ntake it from the screenshot, or read the tree without this.",
+          "description": "Below a web page, read only the controls and headings that are on screen,\nand its text fields (default false). A field that is not on screen lacks\nthe showing state. Much faster on a long page. Page text is left out:\ntake it from the screenshot, or read the tree without this. So are\nbuttons with the AT-SPI role push button menu, which the query cannot\nask for.",
           "type": [
             "boolean",
             "null"

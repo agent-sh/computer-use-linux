@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `wake_page` has one time limit for the whole step. An app that did not answer could use up the time for the tree before. Thanks to [@ilysenko](https://github.com/ilysenko).
+- A window that did not take the `wake_page` request is asked again on the next call. It was skipped until the server restarted. Thanks to [@ilysenko](https://github.com/ilysenko).
+- When only a window title has the requested app name, the message says that the app's dialogs, popups and unnamed windows stay in the tree. Thanks to [@ilysenko](https://github.com/ilysenko).
+- The `visible_only` description says that buttons with the AT-SPI role `push button menu` are left out. Thanks to [@ilysenko](https://github.com/ilysenko).
+
 ## [0.7.78] - 2026-12-29
 
 ### Fixed
