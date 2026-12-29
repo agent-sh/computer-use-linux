@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `zbus` 5.19.2, which fixes RUSTSEC-2026-0724: a D-Bus message with an unknown header field could cut the server off from the bus. `cargo audit` passes again.
+
 ## [0.7.77] - 2026-12-25
 
 ### Fixed
