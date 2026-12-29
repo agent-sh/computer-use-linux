@@ -148,6 +148,14 @@ pub(crate) fn ensure_backend_can_focus_target(
     target: &WindowTarget,
     window: &WindowInfo,
 ) -> Result<()> {
+    // Not even a window that says it has the focus: AT-SPI misses the focus
+    // of apps without accessibility support and of GNOME Shell itself.
+    if window.backend == registry::GNOME_ATSPI_BACKEND {
+        bail!(
+            "AT-SPI lists window_id {} but cannot activate it or confirm that it receives the input. Run setup_window_targeting to install the GNOME Shell extension.",
+            window.window_id
+        );
+    }
     if target.requires_exact_focus() && !registry::backend_can_exact_focus(&window.backend) {
         bail!(
             "Exact window targeting requires an exact-focus window backend; {} can list the matched window but cannot activate a specific window safely.",

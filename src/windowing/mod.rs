@@ -6,9 +6,10 @@ pub(crate) mod wayland_session;
 
 #[allow(unused_imports)]
 pub use registry::{
-    COSMIC_WAYLAND_BACKEND, GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND,
-    HYPRLAND_BACKEND, I3_BACKEND, KWIN_BACKEND, LABWC_BACKEND, NIRI_BACKEND, UMBRIEL_BACKEND,
-    UNAVAILABLE_BACKEND, WINDOW_PERMISSION_HINT, WLR_FOREIGN_TOPLEVEL_BACKEND, X11_BACKEND,
+    COSMIC_WAYLAND_BACKEND, GNOME_ATSPI_BACKEND, GNOME_SHELL_EXTENSION_BACKEND,
+    GNOME_SHELL_INTROSPECT_BACKEND, HYPRLAND_BACKEND, I3_BACKEND, KWIN_BACKEND, LABWC_BACKEND,
+    NIRI_BACKEND, UMBRIEL_BACKEND, UNAVAILABLE_BACKEND, WINDOW_PERMISSION_HINT,
+    WLR_FOREIGN_TOPLEVEL_BACKEND, X11_BACKEND,
 };
 #[allow(unused_imports)]
 pub use target::{
@@ -41,7 +42,8 @@ mod tests {
     }
     use super::registry::{
         backend_can_exact_focus, descriptors, list_note, COSMIC_WAYLAND_BACKEND,
-        GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND, NIRI_BACKEND,
+        GNOME_ATSPI_BACKEND, GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND,
+        NIRI_BACKEND,
     };
     use super::target::{ensure_backend_can_focus_target, focused_in};
     use super::*;
@@ -66,6 +68,7 @@ mod tests {
             vec![
                 GNOME_SHELL_EXTENSION_BACKEND,
                 GNOME_SHELL_INTROSPECT_BACKEND,
+                GNOME_ATSPI_BACKEND,
                 COSMIC_WAYLAND_BACKEND,
                 KWIN_BACKEND,
                 HYPRLAND_BACKEND,
@@ -77,6 +80,29 @@ mod tests {
                 X11_BACKEND,
             ]
         );
+    }
+
+    #[test]
+    fn a_window_that_only_at_spi_lists_is_never_an_input_target() {
+        let mut window = window(1, "Draft", "org.gnome.TextEditor", "");
+        window.backend = GNOME_ATSPI_BACKEND.to_string();
+        window.focused = true;
+        for target in [
+            WindowTarget {
+                window_id: Some(1),
+                ..WindowTarget::default()
+            },
+            WindowTarget {
+                title: Some("Draft".to_string()),
+                ..WindowTarget::default()
+            },
+        ] {
+            let error = ensure_backend_can_focus_target(&target, &window).unwrap_err();
+            assert!(
+                error.to_string().contains("setup_window_targeting"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -34,8 +34,8 @@ use crate::windowing::target::check_focus_kept;
 use crate::windows::{
     focus_window_target, focused_window, focused_window_with_backend, list_windows,
     resolve_window_target, window_permission_hint, WindowFocusResult, WindowInfo, WindowTarget,
-    GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND, KWIN_BACKEND,
-    UNAVAILABLE_BACKEND,
+    GNOME_ATSPI_BACKEND, GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND,
+    KWIN_BACKEND, UNAVAILABLE_BACKEND,
 };
 use crate::ydotool;
 use anyhow::{Context, Result};
@@ -7821,13 +7821,7 @@ impl ComputerUseLinux {
         }
         let window = focused_window().await?
             .context("Portal keyboard input requires a focused window before consent; pass a window target. No input was sent.")?;
-        let target = portal_focus_target(target, &window);
-        if !target.has_target() {
-            anyhow::bail!(
-                "Portal keyboard input could not preserve the receiving app. No input was sent."
-            );
-        }
-        Ok(target)
+        untargeted_portal_target(&window)
     }
 
     /// The focus portal keyboard input goes to. A session opened by this call
@@ -11388,7 +11382,9 @@ fn gnome_element_mapping_required(
             .map_or(is_gnome_wayland, |backend| {
                 matches!(
                     backend,
-                    GNOME_SHELL_EXTENSION_BACKEND | GNOME_SHELL_INTROSPECT_BACKEND
+                    GNOME_SHELL_EXTENSION_BACKEND
+                        | GNOME_SHELL_INTROSPECT_BACKEND
+                        | GNOME_ATSPI_BACKEND
                 )
             })
 }
@@ -15303,17 +15299,38 @@ where
     }
 }
 
+/// Pins the focused window for portal keys that name no window.
+fn untargeted_portal_target(window: &WindowInfo) -> Result<WindowTarget> {
+    if window.backend == GNOME_ATSPI_BACKEND {
+        anyhow::bail!(
+            "Portal keyboard input needs the GNOME Shell extension to know which window receives it: AT-SPI does not see the focus of every app. Run setup_window_targeting. No input was sent."
+        );
+    }
+    let target = portal_focus_target(&WindowTarget::default(), window);
+    if !target.has_target() {
+        anyhow::bail!(
+            "Portal keyboard input could not preserve the receiving app. No input was sent."
+        );
+    }
+    Ok(target)
+}
+
 async fn window_list_output() -> ListWindowsOutput {
     match list_windows().await {
         Ok(windows) => {
             let backend = window_backend(windows.iter());
-            let note = registry::list_note(&backend);
+            let mut note = registry::list_note(&backend).to_string();
+            if backend == GNOME_ATSPI_BACKEND {
+                if let Some(missing) = crate::windowing::backends::gnome_atspi::unanswered_note() {
+                    note = format!("{note} {missing}.");
+                }
+            }
             ListWindowsOutput {
                 backend,
                 windows,
                 error: None,
                 permissions_hint: None,
-                note: note.to_string(),
+                note,
             }
         }
         Err(error) => {
@@ -21397,6 +21414,13 @@ esac
         assert!(!gnome_element_mapping_required(true, true, extension, kwin));
         assert!(!gnome_element_mapping_required(true, false, kwin, None));
         assert!(gnome_element_mapping_required(true, true, introspect, None));
+        // A list without positions must not let an element click through.
+        assert!(gnome_element_mapping_required(
+            true,
+            true,
+            Some(GNOME_ATSPI_BACKEND),
+            None
+        ));
     }
 
     #[test]

@@ -3070,6 +3070,104 @@ pub(crate) async fn current_frame_title(id: &str) -> Result<Option<String>> {
     .context("window title query timed out")?
 }
 
+/// A top-level window as AT-SPI describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccessibleWindow {
+    /// Bus name and path: it stays with the window when the title changes, and
+    /// two windows never share it.
+    pub(crate) object_ref: String,
+    pub(crate) pid: Option<u32>,
+    pub(crate) app_name: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) active: bool,
+    pub(crate) minimized: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AppWindows {
+    pub(crate) windows: Vec<AccessibleWindow>,
+    /// Apps that did not answer in time, so their windows are missing.
+    pub(crate) unanswered: usize,
+}
+
+/// Time for one app to list its windows, so that a hung one costs no more.
+const APP_WINDOWS_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// The windows of every app on the accessibility bus, without those of the
+/// process `except_pid`.
+pub(crate) async fn list_app_windows(except_pid: Option<u32>) -> Result<AppWindows> {
+    list_app_windows_on(&connect().await?, except_pid).await
+}
+
+async fn list_app_windows_on(
+    conn: &AccessibilityConnection,
+    except_pid: Option<u32>,
+) -> Result<AppWindows> {
+    let mut remaining_reads = MAX_DISCOVERY_ROOTS;
+    let apps = registry_children(conn, MAX_DISCOVERY_ROOTS, &mut remaining_reads).await?;
+    let dbus = DBusProxy::new(conn.connection()).await.ok();
+    let answers: Vec<Option<Vec<AccessibleWindow>>> = stream::iter(apps)
+        .map(|app| {
+            let dbus = dbus.as_ref();
+            async move {
+                timeout(
+                    APP_WINDOWS_TIMEOUT,
+                    windows_of_app(conn, dbus, &app, except_pid),
+                )
+                .await
+                .ok()
+                .flatten()
+            }
+        })
+        .buffered(CHILD_READ_CONCURRENCY)
+        .collect()
+        .await;
+    Ok(AppWindows {
+        unanswered: answers.iter().filter(|answer| answer.is_none()).count(),
+        windows: answers.into_iter().flatten().flatten().collect(),
+    })
+}
+
+async fn windows_of_app(
+    conn: &AccessibilityConnection,
+    dbus: Option<&DBusProxy<'_>>,
+    app: &ObjectRefOwned,
+    except_pid: Option<u32>,
+) -> Option<Vec<AccessibleWindow>> {
+    let pid = object_ref_pid(dbus, app).await;
+    if pid.is_some() && pid == except_pid {
+        return Some(Vec::new());
+    }
+    let root = open_accessible(conn, app).await.ok()?;
+    let app_name = optional_string(root.name().await.ok());
+    let mut remaining_reads = MAX_DISCOVERY_ROOTS;
+    let children = children_up_to(&root, MAX_DISCOVERY_ROOTS, &mut remaining_reads)
+        .await
+        .ok()?;
+    let mut windows = Vec::new();
+    for child in children.items {
+        let Ok(proxy) = open_accessible(conn, &child).await else {
+            continue;
+        };
+        let role = role_name(&proxy).await;
+        if !is_window_role(&role) {
+            continue;
+        }
+        let Ok(states) = proxy.get_state().await else {
+            continue;
+        };
+        windows.push(AccessibleWindow {
+            object_ref: object_ref_id(&child),
+            pid,
+            app_name: app_name.clone(),
+            title: optional_string(proxy.name().await.ok()),
+            active: states.contains(atspi::State::Active),
+            minimized: states.contains(atspi::State::Iconified),
+        });
+    }
+    Some(windows)
+}
+
 /// Current extents of an AT-SPI object in its own window's coordinates.
 pub(crate) async fn object_ref_window_extents(object_ref_id: &str) -> Result<Bounds> {
     let object_ref = object_ref_from_id(object_ref_id)?;
@@ -5831,6 +5929,63 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn lists_app_windows_apart_even_when_their_titles_are_equal() {
+        let window = |active| FixtureWindow {
+            name: "Same title",
+            active,
+            field: FieldFixture::default(),
+        };
+        let app = start_windows_fixture(vec![window(false), window(true)]).await;
+
+        let windows = list_app_windows_on(&app.conn, None).await.unwrap().windows;
+
+        let seen: Vec<_> = windows
+            .iter()
+            .map(|window| (window.title.as_deref(), window.active))
+            .collect();
+        assert_eq!(
+            seen,
+            [(Some("Same title"), false), (Some("Same title"), true)]
+        );
+        assert_ne!(windows[0].object_ref, windows[1].object_ref);
+        assert_eq!(windows[0].app_name.as_deref(), Some("fixture-app"));
+        assert_eq!(windows[0].pid, Some(std::process::id()));
+    }
+
+    #[tokio::test]
+    async fn leaves_out_the_windows_of_the_shell_process() {
+        let app = start_windows_fixture(vec![FixtureWindow {
+            name: "Main stage",
+            active: true,
+            field: FieldFixture::default(),
+        }])
+        .await;
+
+        let listed = list_app_windows_on(&app.conn, Some(std::process::id()))
+            .await
+            .unwrap();
+
+        assert_eq!(listed.windows, []);
+        assert_eq!(listed.unanswered, 0);
+    }
+
+    #[tokio::test]
+    async fn counts_an_app_that_hangs_instead_of_dropping_it_in_silence() {
+        let app = start_windows_fixture(vec![FixtureWindow {
+            name: "Stuck",
+            active: true,
+            field: FieldFixture::default(),
+        }])
+        .await;
+        app.hang_window(0).await;
+
+        let listed = list_app_windows_on(&app.conn, None).await.unwrap();
+
+        assert_eq!(listed.windows, []);
+        assert_eq!(listed.unanswered, 1);
+    }
+
     /// Chromium puts every window under one app root, and AT-SPI focus can
     /// lag behind the compositor: a field still marked focused in another
     /// window is not the target.
@@ -6365,6 +6520,29 @@ pub(crate) mod insert_fixture {
             conn,
             fields,
             _bus: bus,
+        }
+    }
+
+    struct HungWindow;
+
+    #[zbus::interface(name = "org.a11y.atspi.Accessible")]
+    impl HungWindow {
+        async fn get_role(&self) -> atspi::Role {
+            std::future::pending().await
+        }
+
+        async fn get_role_name(&self) -> String {
+            std::future::pending().await
+        }
+    }
+
+    impl RunningFields {
+        /// The window stays among the app's children but never says its role.
+        pub(crate) async fn hang_window(&self, index: usize) {
+            let server = self._peers[0].object_server();
+            let path = format!("/frame{index}");
+            assert!(server.remove::<FocusNode, _>(path.as_str()).await.unwrap());
+            server.at(path.as_str(), HungWindow).await.unwrap();
         }
     }
 

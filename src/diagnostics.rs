@@ -1,7 +1,7 @@
 use crate::windowing::registry::{
-    self, COSMIC_WAYLAND_BACKEND, GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND,
-    HYPRLAND_BACKEND, I3_BACKEND, KWIN_BACKEND, LABWC_BACKEND, NIRI_BACKEND, UMBRIEL_BACKEND,
-    WLR_FOREIGN_TOPLEVEL_BACKEND, X11_BACKEND,
+    self, COSMIC_WAYLAND_BACKEND, GNOME_ATSPI_BACKEND, GNOME_SHELL_EXTENSION_BACKEND,
+    GNOME_SHELL_INTROSPECT_BACKEND, HYPRLAND_BACKEND, I3_BACKEND, KWIN_BACKEND, LABWC_BACKEND,
+    NIRI_BACKEND, UMBRIEL_BACKEND, WLR_FOREIGN_TOPLEVEL_BACKEND, X11_BACKEND,
 };
 use crate::ydotool;
 use schemars::JsonSchema;
@@ -466,6 +466,13 @@ fn capability_map_with_portal_keyboard(
     }
     if windowing.gnome_shell_introspect.ok {
         window_backends.push("gnome_introspect".to_string());
+    }
+    if windowing
+        .backends
+        .get(GNOME_ATSPI_BACKEND)
+        .is_some_and(|check| check.ok)
+    {
+        window_backends.push("gnome_atspi".to_string());
     }
     if windowing.cosmic_helper.ok {
         window_backends.push("cosmic".to_string());
@@ -973,7 +980,13 @@ fn windowing_report(platform: &PlatformReport) -> WindowingReport {
     let can_focus_apps = probes.iter().any(|probe| probe.can_focus_apps);
     let can_focus_windows = probes.iter().any(|probe| probe.can_focus_windows);
     let note = if can_list_windows {
-        if !can_focus_windows {
+        if !can_focus_windows
+            && backends
+                .get(GNOME_ATSPI_BACKEND)
+                .is_some_and(|check| check.ok)
+        {
+            "Without the GNOME Shell extension, list_windows and focused_window read AT-SPI, without window positions, sizes or workspaces. No window can be activated and targeted keyboard input is refused. Run setup_window_targeting to install the extension."
+        } else if !can_focus_windows {
             "A window listing backend is available for list_windows, but focused-window and targeted-input verification are unavailable (for example wmctrl is present but xprop is missing on X11)."
         } else if cosmic_helper.ok && is_cosmic_wayland_platform(platform) {
             "A COSMIC Wayland window backend is available for list_windows, focused_window, and targeted input verification."

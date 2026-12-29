@@ -1,5 +1,5 @@
 use crate::windowing::backends::{
-    cosmic, gnome, hyprland, i3, kwin, labwc, niri, umbriel, wlr_foreign_toplevel, x11,
+    cosmic, gnome, gnome_atspi, hyprland, i3, kwin, labwc, niri, umbriel, wlr_foreign_toplevel, x11,
 };
 use crate::windowing::types::WindowInfo;
 use anyhow::{anyhow, Result};
@@ -7,6 +7,7 @@ use std::future::Future;
 
 pub use cosmic::COSMIC_WAYLAND_BACKEND;
 pub use gnome::{GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND};
+pub use gnome_atspi::GNOME_ATSPI_BACKEND;
 pub use hyprland::HYPRLAND_BACKEND;
 pub use i3::I3_BACKEND;
 pub use kwin::KWIN_BACKEND;
@@ -19,7 +20,7 @@ pub use x11::X11_BACKEND;
 /// Reported when no window backend answered, so no backend can be named.
 pub const UNAVAILABLE_BACKEND: &str = "unavailable";
 
-pub const WINDOW_PERMISSION_HINT: &str = "Computer Use could not access a supported window list backend. Targeted window input requires session-bus access plus GNOME Shell Introspect, the computer-use-linux GNOME Shell extension, the COSMIC Wayland helper, KWin/Plasma DBus scripting, Hyprland hyprctl, the niri IPC socket, labwc.sock, i3-msg or swaymsg, or zwlr_foreign_toplevel_manager_v1. On GNOME, run setup_window_targeting to install the extension backend.";
+pub const WINDOW_PERMISSION_HINT: &str = "Computer Use could not access a supported window list backend. Targeted window input requires session-bus access plus GNOME Shell Introspect, the computer-use-linux GNOME Shell extension, AT-SPI on GNOME, the COSMIC Wayland helper, KWin/Plasma DBus scripting, Hyprland hyprctl, the niri IPC socket, labwc.sock, i3-msg or swaymsg, or zwlr_foreign_toplevel_manager_v1. On GNOME, run setup_window_targeting to install the extension backend.";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BackendDescriptor {
@@ -44,6 +45,7 @@ pub struct BackendProbe {
 enum BackendKind {
     GnomeExtension,
     GnomeIntrospect,
+    GnomeAtspi,
     Cosmic,
     Kwin,
     Hyprland,
@@ -58,6 +60,7 @@ enum BackendKind {
 const BACKEND_ORDER: &[BackendKind] = &[
     BackendKind::GnomeExtension,
     BackendKind::GnomeIntrospect,
+    BackendKind::GnomeAtspi,
     BackendKind::Cosmic,
     BackendKind::Kwin,
     BackendKind::Hyprland,
@@ -85,6 +88,13 @@ const DESCRIPTORS: &[BackendDescriptor] = &[
         failure_label: "GNOME Shell Introspect",
         list_note: "Window list came from GNOME Shell Introspect. Terminal windows may include best-effort PTY and active-process context when the process tree is readable.",
         missing_hint: "On GNOME, ensure org.gnome.Shell.Introspect is available on the session bus.",
+        can_exact_focus: false,
+    },
+    BackendDescriptor {
+        id: GNOME_ATSPI_BACKEND,
+        failure_label: "GNOME AT-SPI",
+        list_note: "Window list came from AT-SPI, because the GNOME Shell extension is not running. It has no positions, sizes or workspaces, and apps without accessibility support are missing. The focused window is the one that says it is active, which is not confirmed. Activating a window or sending input to one still needs the extension: run setup_window_targeting. Terminal windows may include best-effort PTY and active-process context when the process tree is readable.",
+        missing_hint: "On GNOME Wayland without the extension, run setup_accessibility so that AT-SPI lists the windows.",
         can_exact_focus: false,
     },
     BackendDescriptor {
@@ -274,6 +284,7 @@ async fn list_windows_for(backend: BackendKind) -> Result<Vec<WindowInfo>> {
     match backend {
         BackendKind::GnomeExtension => gnome::list_extension_windows().await,
         BackendKind::GnomeIntrospect => gnome::list_introspect_windows().await,
+        BackendKind::GnomeAtspi => gnome_atspi::list_windows().await,
         BackendKind::Cosmic => cosmic::list_windows().await,
         BackendKind::Kwin => kwin::list_windows().await,
         BackendKind::Hyprland => hyprland::list_windows().await,
@@ -291,6 +302,9 @@ pub async fn activate_window(window: &WindowInfo) -> Result<()> {
         GNOME_SHELL_EXTENSION_BACKEND => gnome::activate_extension_window(window.window_id).await,
         GNOME_SHELL_INTROSPECT_BACKEND => Err(anyhow!(
             "GNOME Introspect cannot activate windows. Focus the app manually or install the GNOME Shell extension."
+        )),
+        GNOME_ATSPI_BACKEND => Err(anyhow!(
+            "AT-SPI can list windows but not activate them. Run setup_window_targeting to install the GNOME Shell extension."
         )),
         COSMIC_WAYLAND_BACKEND => cosmic::activate_window(window.window_id).await,
         KWIN_BACKEND => kwin::activate_window(window.window_id).await,
@@ -321,6 +335,7 @@ pub async fn focused_window_for_backend(backend: &str) -> Result<Option<WindowIn
     let windows = match backend {
         GNOME_SHELL_EXTENSION_BACKEND => gnome::list_extension_windows().await?,
         GNOME_SHELL_INTROSPECT_BACKEND => gnome::list_introspect_windows().await?,
+        GNOME_ATSPI_BACKEND => return gnome_atspi::focused_window().await,
         COSMIC_WAYLAND_BACKEND => return cosmic::focused_window().await,
         KWIN_BACKEND => kwin::list_windows().await?,
         HYPRLAND_BACKEND => hyprland::list_windows().await?,
@@ -371,6 +386,7 @@ pub fn probe_backends() -> Vec<BackendProbe> {
     vec![
         gnome::probe_extension(),
         gnome::probe_introspect(),
+        gnome_atspi::probe(),
         cosmic::probe(),
         kwin::probe(),
         hyprland::probe(),
@@ -388,6 +404,7 @@ impl BackendKind {
         match self {
             BackendKind::GnomeExtension => GNOME_SHELL_EXTENSION_BACKEND,
             BackendKind::GnomeIntrospect => GNOME_SHELL_INTROSPECT_BACKEND,
+            BackendKind::GnomeAtspi => GNOME_ATSPI_BACKEND,
             BackendKind::Cosmic => COSMIC_WAYLAND_BACKEND,
             BackendKind::Kwin => KWIN_BACKEND,
             BackendKind::Hyprland => HYPRLAND_BACKEND,
@@ -508,7 +525,7 @@ mod tests {
                     BackendKind::GnomeExtension | BackendKind::Cosmic => {
                         Err(anyhow!("not on the session bus"))
                     }
-                    BackendKind::GnomeIntrospect => Ok(Vec::new()),
+                    BackendKind::GnomeIntrospect | BackendKind::GnomeAtspi => Ok(Vec::new()),
                     BackendKind::Kwin => listed(KWIN_BACKEND),
                     _ => Err(anyhow!("tried after KWin answered")),
                 })
@@ -522,7 +539,7 @@ mod tests {
         assert_eq!(
             listing.failed_backends,
             [GNOME_SHELL_EXTENSION_BACKEND, COSMIC_WAYLAND_BACKEND],
-            "Introspect listed no windows, which is not a failure"
+            "a backend that listed no windows did not fail"
         );
     }
 
