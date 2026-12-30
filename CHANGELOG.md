@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `xdotool type` now reads text from stdin via `--file -` instead of command-line arguments, and Hyprland `wtype` routes text containing control characters through stdin (up to 100 Unicode characters).
+- The on-screen indicator masks text and keys sent to background terminals, keys sent to background browser tabs, and any text containing control characters.
+- `perform_action`, `set_value`, and background element actions verify exact window ownership for a raw `element_identifier` when an exact window target is requested, refusing identifiers from another window of the same process or when window ownership cannot be established.
 - `wake_page` has one time limit for the whole step. An app that did not answer could use up the time for the tree before. Thanks to [@ilysenko](https://github.com/ilysenko).
 - A window that did not take the `wake_page` request is asked again on the next call. It was skipped until the server restarted. Thanks to [@ilysenko](https://github.com/ilysenko).
 - When only a window title has the requested app name, the message says that the app's dialogs, popups and unnamed windows stay in the tree. Thanks to [@ilysenko](https://github.com/ilysenko).
