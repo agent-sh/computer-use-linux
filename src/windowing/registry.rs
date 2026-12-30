@@ -94,7 +94,7 @@ const DESCRIPTORS: &[BackendDescriptor] = &[
     BackendDescriptor {
         id: GNOME_ATSPI_BACKEND,
         failure_label: "GNOME AT-SPI",
-        list_note: "Window list came from AT-SPI, because the GNOME Shell extension is not running. It has no positions, sizes or workspaces, and apps without accessibility support are missing. The focused window is the one that says it is active, which is not confirmed. Activating a window or sending input to one still needs the extension: run setup_window_targeting. Terminal windows may include best-effort PTY and active-process context when the process tree is readable.",
+        list_note: "Window list came from AT-SPI, because the GNOME Shell extension is not running. It has no positions, sizes or workspaces, and apps without accessibility support are missing. The focused window is the one that says it is active, which is not confirmed. Run setup_window_targeting for compositor verification or opt in to foreground keyboard switching with COMPUTER_USE_LINUX_GNOME_ALT_TAB=1. Terminal windows may include best-effort PTY and active-process context when the process tree is readable.",
         missing_hint: "On GNOME Wayland without the extension, run setup_accessibility so that AT-SPI lists the windows.",
         can_exact_focus: false,
     },

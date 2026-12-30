@@ -85,6 +85,15 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
 /// whatever took the focus. An open popup or menu is not a focused window of
 /// its own, so its window still passes.
 pub(crate) async fn check_focus_kept(focus: &WindowFocusResult) -> Result<()> {
+    if focus.backend == registry::GNOME_ATSPI_BACKEND {
+        timeout(
+            FOCUS_VERIFY_QUERY_TIMEOUT,
+            super::backends::gnome_switch::verify(&focus.requested_window),
+        )
+        .await
+        .context("GNOME focus check timed out")??;
+        return Ok(());
+    }
     let verified = focus.focused_window.as_ref().map(|window| window.window_id);
     // Listing X11 windows takes several commands, the active one takes one.
     if focus.backend == registry::X11_BACKEND

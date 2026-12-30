@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- On GNOME Wayland without the Shell extension, `list_windows` and `focused_window` read AT-SPI instead of failing. The list has no positions, sizes or workspaces, and misses apps without accessibility support. Activating a window and targeted input still need the extension.
+- On GNOME Wayland without the Shell extension, `list_windows` and `focused_window` read AT-SPI instead of failing. The list has no positions, sizes or workspaces, and misses apps without accessibility support.
+- Set `COMPUTER_USE_LINUX_GNOME_ALT_TAB=1` to enable foreground switching through the GNOME keyboard portal without the extension. Targeted keys and text require a fresh AT-SPI focus transition. The switcher raises other windows and briefly holds Alt.
 
 ### Fixed
 

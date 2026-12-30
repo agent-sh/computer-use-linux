@@ -1,7 +1,6 @@
 //! Windows on GNOME Wayland without the Shell extension. GNOME Shell answers
 //! its window list only to its own programs, so the list and the focus come
-//! from AT-SPI. This backend only reads: it activates no window, and no input
-//! goes to a window because of it.
+//! from AT-SPI. The optional keyboard switcher checks for focus changes separately.
 
 use crate::atspi_tree::{list_app_windows, AccessibleWindow};
 use crate::diagnostics::hydrate_session_bus_env;
@@ -40,6 +39,7 @@ pub fn probe() -> BackendProbe {
         can_focus_apps: false,
         can_focus_windows: false,
         detail: match listed {
+            Ok(listing) if super::gnome_switch::enabled() => format!("AT-SPI listed {} windows. Portal keyboard switching is enabled without compositor focus verification.", listing.windows.len()),
             Ok(listing) => format!(
                 "AT-SPI listed {} windows; activating one needs the GNOME Shell extension",
                 listing.windows.len()
@@ -191,6 +191,32 @@ mod tests {
             active: false,
             minimized: false,
         }
+    }
+
+    #[test]
+    fn switcher_rejects_unconfirmed_or_reused_targets() {
+        use super::super::gnome_switch::active;
+        let mut first = accessible("one", "Files");
+        first.active = true;
+        let mut list = listing(windows_from(vec![first, accessible("two", "Files")]), 0).unwrap();
+        let target = list.windows[1].clone();
+        assert_eq!(
+            active(&list, &target).unwrap().window_id,
+            list.windows[0].window_id
+        );
+        list.unanswered = 1;
+        assert!(active(&list, &target).is_err());
+        list.unanswered = 0;
+        list.windows[1].focused = true;
+        assert!(active(&list, &target).is_err());
+        list.windows[0].focused = false;
+        list.windows[1].hidden = true;
+        assert!(active(&list, &target).is_err());
+        list.windows[1].hidden = false;
+        list.windows[1].pid = Some(8);
+        assert!(active(&list, &target).is_err());
+        list.windows.pop();
+        assert!(active(&list, &target).is_err());
     }
 
     #[test]

@@ -983,7 +983,7 @@ fn windowing_report(platform: &PlatformReport) -> WindowingReport {
     let can_focus_windows = probes.iter().any(|probe| probe.can_focus_windows);
     let note = if can_list_windows {
         if !can_focus_windows && listed_by_atspi(&backends) {
-            "Without the GNOME Shell extension, list_windows and focused_window read AT-SPI, without window positions, sizes or workspaces. No window can be activated and targeted keyboard input is refused. Run setup_window_targeting to install the extension."
+            "Without the GNOME Shell extension, list_windows and focused_window read AT-SPI, without window positions, sizes or workspaces. Keyboard switching is off by default (COMPUTER_USE_LINUX_GNOME_ALT_TAB=1 to opt in). Run setup_window_targeting to install the extension."
         } else if !can_focus_windows {
             "A window listing backend is available for list_windows, but focused-window and targeted-input verification are unavailable (for example wmctrl is present but xprop is missing on X11)."
         } else if cosmic_helper.ok && is_cosmic_wayland_platform(platform) {
@@ -1217,7 +1217,7 @@ fn readiness_report_with_portal_keyboard(
                 .join(" ")
         )
     } else if !can_focus_windows && listed_by_atspi(&windowing.backends) {
-        "Run setup_window_targeting to install the GNOME Shell extension before activating windows or sending input to one. AT-SPI only lists them."
+        "Run setup_window_targeting to install the GNOME Shell extension before activating windows or sending input to one. AT-SPI lists them by default. COMPUTER_USE_LINUX_GNOME_ALT_TAB=1 allows foreground keyboard switching."
             .to_string()
     } else if !can_focus_windows {
         "Enable an exact-focus window backend before using window_id, title, or terminal-targeted input.".to_string()

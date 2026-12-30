@@ -1,6 +1,7 @@
 pub mod cosmic;
 pub mod gnome;
 pub mod gnome_atspi;
+pub(crate) mod gnome_switch;
 pub mod hyprland;
 pub mod i3;
 pub mod kwin;

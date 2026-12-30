@@ -1190,6 +1190,31 @@ pub(crate) async fn press_key_chord(
     key: PortalKey,
     operation_guard: InputOperationGuard,
 ) -> Result<()> {
+    press_repeated_chord(session, modifiers, key, 1, operation_guard).await
+}
+
+pub(crate) async fn switch_chord(
+    session: &PortalKeyboardSession,
+    group: bool,
+    count: usize,
+    guard: InputOperationGuard,
+) -> Result<()> {
+    // GNOME binds Above_Tab to the physical key above Tab, independent of layout.
+    let key = if group {
+        PortalKey::Keycode(41)
+    } else {
+        PortalKey::Keysym(0xff09)
+    };
+    press_repeated_chord(session, &[PortalKey::Keysym(0xffe9)], key, count, guard).await
+}
+
+async fn press_repeated_chord(
+    session: &PortalKeyboardSession,
+    modifiers: &[PortalKey],
+    key: PortalKey,
+    count: usize,
+    operation_guard: InputOperationGuard,
+) -> Result<()> {
     let input_guard = Arc::clone(&session.input_lock).lock_owned().await;
     session.ensure_valid()?;
     let proxy = input_proxy(&session.connection, session.ei.clone(), Vec::new()).await?;
@@ -1198,11 +1223,13 @@ pub(crate) async fn press_key_chord(
         release_guard.push(*modifier);
         notify_keyboard_key(&proxy, &session.session_handle, *modifier, KEY_PRESSED).await?;
     }
-    release_guard.push(key);
-    notify_keyboard_key(&proxy, &session.session_handle, key, KEY_PRESSED).await?;
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    notify_keyboard_key(&proxy, &session.session_handle, key, KEY_RELEASED).await?;
-    release_guard.pop();
+    for _ in 0..count {
+        release_guard.push(key);
+        notify_keyboard_key(&proxy, &session.session_handle, key, KEY_PRESSED).await?;
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        notify_keyboard_key(&proxy, &session.session_handle, key, KEY_RELEASED).await?;
+        release_guard.pop();
+    }
     for modifier in modifiers.iter().rev() {
         notify_keyboard_key(&proxy, &session.session_handle, *modifier, KEY_RELEASED).await?;
         release_guard.pop();

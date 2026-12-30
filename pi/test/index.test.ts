@@ -585,6 +585,7 @@ describe("native Pi extension", () => {
 
 	it("passes the server's settings to the child and nothing else", async () => {
 		const settings = {
+			COMPUTER_USE_LINUX_GNOME_ALT_TAB: "1",
 			COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND: "1",
 			COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP: "1",
 			COMPUTER_USE_LINUX_PORTAL_SCROLL_INVERT: "1",

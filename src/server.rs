@@ -26,10 +26,10 @@ use crate::screenshot::{
 };
 use crate::terminal::{terminal_paste_shortcut, TerminalPasteShortcut};
 use crate::tree_encoding::{is_placeholder_text, NodeDetail, TreeNodes};
-use crate::windowing::backends::gnome_atspi;
 use crate::windowing::backends::kwin::{
     KwinElementClickPoint, KwinElementClickTarget, KwinElementFrame,
 };
+use crate::windowing::backends::{gnome_atspi, gnome_switch};
 use crate::windowing::registry;
 use crate::windowing::target::check_focus_kept;
 use crate::windows::{
@@ -998,7 +998,9 @@ impl ComputerUseLinux {
         let received = Some(serde_json::json!(params.clone()));
         let target = params.into_target();
         self.indicator.action("activate_window").await;
-        match focus_window_target(&target).await {
+        let guard =
+            InputOperationGuard::new(Arc::clone(&self.input_operation_lock).lock_owned().await);
+        match Box::pin(self.focus_keyboard_window(&target, &guard)).await {
             Ok(focus) => {
                 let ok = focus_satisfies_target(&focus, &target);
                 Json(ActivateWindowOutput {
@@ -4078,6 +4080,17 @@ impl ComputerUseLinux {
         {
             return Json(output);
         }
+        if let Some(output) = Box::pin(self.gnome_keyboard(
+            &params.window_target(),
+            "press_key",
+            &params.key,
+            input_guard.clone(),
+            received.clone(),
+        ))
+        .await
+        {
+            return Json(output);
+        }
         let focus = match self.focus_target_for_input(&params.window_target()).await {
             Ok(focus) => focus,
             Err(message) => {
@@ -4531,6 +4544,17 @@ impl ComputerUseLinux {
                 received.clone(),
             )
             .await
+        {
+            return Json(output);
+        }
+        if let Some(output) = Box::pin(self.gnome_keyboard(
+            &window_target,
+            "type_text",
+            &params.text,
+            input_guard.clone(),
+            received.clone(),
+        ))
+        .await
         {
             return Json(output);
         }
@@ -9127,6 +9151,95 @@ impl ComputerUseLinux {
             ),
             Err(error) => action_result(action, Err(format!("{error:#}")), received),
         })
+    }
+
+    async fn focus_keyboard_window(
+        &self,
+        target: &WindowTarget,
+        guard: &InputOperationGuard,
+    ) -> Result<WindowFocusResult> {
+        if target.has_target() && self.is_gnome_wayland_session() && gnome_switch::enabled() {
+            let windows = list_windows().await?;
+            let window = resolve_window_target(&windows, target)?;
+            if window.backend == GNOME_ATSPI_BACKEND {
+                let session = self
+                    .ensure_portal_keyboard_session()
+                    .await?
+                    .context("GNOME switching requires a keyboard portal")?;
+                return gnome_switch::activate(window.clone(), &session, guard.clone(), false)
+                    .await;
+            }
+        }
+        focus_window_target(target).await
+    }
+
+    // Pin one portal session across activation and delivery. No command,
+    // clipboard or remote backend may inherit this local focus observation.
+    async fn gnome_keyboard(
+        &self,
+        target: &WindowTarget,
+        action: &str,
+        value: &str,
+        guard: InputOperationGuard,
+        received: Option<serde_json::Value>,
+    ) -> Option<ActionOutput> {
+        if !target.has_target() || !gnome_switch::enabled() || !self.is_gnome_wayland_session() {
+            return None;
+        }
+        let result: Result<Option<WindowFocusResult>> = async {
+            let windows = list_windows().await?;
+            let window = resolve_window_target(&windows, target)?;
+            if window.backend != GNOME_ATSPI_BACKEND {
+                return Ok(None);
+            }
+            let chord = if action == "press_key" {
+                Some(portal_key_chord(value).context("Unsupported portal key")?)
+            } else {
+                None
+            };
+            let text = fold_crlf(value);
+            let keys = if chord.is_none() {
+                let keys = keysyms_for_text(&text)?;
+                crate::keyboard_keymap::validate_gnome_text(&text, &keys).await?;
+                keys
+            } else {
+                Vec::new()
+            };
+            let session = self
+                .ensure_portal_keyboard_session()
+                .await?
+                .context("GNOME switching requires a keyboard portal")?;
+            let focus =
+                gnome_switch::activate(window.clone(), &session, guard.clone(), true).await?;
+            if let Some((mods, key)) = chord {
+                self.indicator.keys(value, true).await;
+                check_focus_kept(&focus).await?;
+                press_key_chord(&session, &mods, key, guard).await?;
+            } else {
+                self.indicator.text(action, value, true).await;
+                type_text_with_keysyms(
+                    &session,
+                    &keys,
+                    FOCUS_CHECK_CHARS,
+                    |sent| recheck_focus_while_typing(Some(&focus), sent, keys.len()),
+                    guard,
+                )
+                .await?
+                .map_err(anyhow::Error::msg)?;
+            }
+            Ok(Some(focus))
+        }
+        .await;
+        match result {
+            Ok(None) => None,
+            Ok(Some(focus)) => Some(successful_action_with_focus(
+                action,
+                "Portal input dispatched after a GNOME AT-SPI focus transition. Check the result.",
+                received,
+                Some(focus),
+            )),
+            Err(e) => Some(action_result(action, Err(format!("{e:#}")), received)),
+        }
     }
 
     async fn focus_target_for_input(

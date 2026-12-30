@@ -2509,6 +2509,16 @@ async fn registry_children(
     limit: usize,
     remaining_child_reads: &mut usize,
 ) -> Result<Vec<ObjectRefOwned>> {
+    Ok(registry_batch(conn, limit, remaining_child_reads)
+        .await?
+        .items)
+}
+
+async fn registry_batch(
+    conn: &AccessibilityConnection,
+    limit: usize,
+    remaining_child_reads: &mut usize,
+) -> Result<IndexedReadBatch<ObjectRefOwned>> {
     let root = conn
         .root_accessible_on_registry()
         .await
@@ -2521,7 +2531,7 @@ async fn registry_children(
             "AT-SPI registry reported children, but every indexed child read failed"
         ));
     }
-    Ok(batch.items)
+    Ok(batch)
 }
 
 struct SelectedRoots {
@@ -3104,7 +3114,14 @@ async fn list_app_windows_on(
     except_pid: Option<u32>,
 ) -> Result<AppWindows> {
     let mut remaining_reads = MAX_DISCOVERY_ROOTS;
-    let apps = registry_children(conn, MAX_DISCOVERY_ROOTS, &mut remaining_reads).await?;
+    let registry = registry_batch(conn, MAX_DISCOVERY_ROOTS, &mut remaining_reads).await?;
+    if registry.incomplete {
+        return Err(anyhow!(
+            "AT-SPI registry exceeds the window discovery limit"
+        ));
+    }
+    let missing = registry.attempted - registry.items.len();
+    let apps = registry.items;
     let dbus = DBusProxy::new(conn.connection()).await.ok();
     let answers: Vec<Option<Vec<AccessibleWindow>>> = stream::iter(apps)
         .map(|app| {
@@ -3123,7 +3140,7 @@ async fn list_app_windows_on(
         .collect()
         .await;
     Ok(AppWindows {
-        unanswered: answers.iter().filter(|answer| answer.is_none()).count(),
+        unanswered: missing + answers.iter().filter(|answer| answer.is_none()).count(),
         windows: answers.into_iter().flatten().flatten().collect(),
     })
 }
@@ -3144,18 +3161,20 @@ async fn windows_of_app(
     let children = children_up_to(&root, MAX_DISCOVERY_ROOTS, &mut remaining_reads)
         .await
         .ok()?;
+    if children.incomplete || children.items.len() != children.attempted {
+        return None;
+    }
     let mut windows = Vec::new();
     for child in children.items {
-        let Ok(proxy) = open_accessible(conn, &child).await else {
-            continue;
-        };
+        let proxy = open_accessible(conn, &child).await.ok()?;
         let role = role_name(&proxy).await;
+        if role == UNKNOWN_ROLE {
+            return None;
+        }
         if !is_window_role(&role) {
             continue;
         }
-        let Ok(states) = proxy.get_state().await else {
-            continue;
-        };
+        let states = proxy.get_state().await.ok()?;
         windows.push(AccessibleWindow {
             object_ref: object_ref_id(&child),
             pid,
