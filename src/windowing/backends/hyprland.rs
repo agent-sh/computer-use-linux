@@ -232,10 +232,26 @@ impl HyprlandCaptureLayout {
 }
 
 /// `grim -T` ids of the windows in the last listing, by window_id. A stableId
-/// lasts as long as its window, so per-window capture reads it here instead
-/// of listing every client again.
+/// lasts as long as its window, while another window can get the address of a
+/// closed one, so per-window capture checks it before the picture.
 static STABLE_IDS: std::sync::Mutex<Option<std::collections::HashMap<u64, String>>> =
     std::sync::Mutex::new(None);
+
+/// The stableId a window had in the last listing.
+pub fn listed_stable_id(window_id: u64) -> Option<String> {
+    let cache = STABLE_IDS.lock().ok()?;
+    cache.as_ref()?.get(&window_id).cloned()
+}
+
+/// Fails when the window with the `noted` stableId has closed, also when a new
+/// window has its address.
+pub async fn ensure_still_open(window_id: u64, noted: &str) -> Result<()> {
+    list_windows().await?;
+    if listed_stable_id(window_id).as_deref() != Some(noted) {
+        bail!("Hyprland window 0x{window_id:x} has closed, so the picture may not show it");
+    }
+    Ok(())
+}
 
 fn stable_id_text(value: &serde_json::Value) -> Option<String> {
     match value {
@@ -522,15 +538,17 @@ pub struct WindowCapture {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    /// Set when the window was on a hidden workspace. Hyprland stops sending
-    /// frame callbacks to off-screen windows, so their buffer holds the last
-    /// frame drawn while visible. Each capture makes the compositor send one
-    /// and the client repaints; some clients (Chromium) need several rounds.
-    pub hidden_workspace: Option<HiddenWorkspaceCapture>,
+    /// Set when Hyprland may not be drawing the window. It then stops sending
+    /// frame callbacks, so the window's buffer holds the last frame drawn
+    /// while visible. Each capture makes the compositor send one and the
+    /// client repaints; some clients (Chromium) need several rounds.
+    pub undrawn: Option<UndrawnCapture>,
 }
 
-pub struct HiddenWorkspaceCapture {
-    pub workspace: i64,
+pub struct UndrawnCapture {
+    /// The hidden workspace the window is on. None when its workspace shows
+    /// but the window may not, for example under a fullscreen window.
+    pub hidden_workspace: Option<String>,
     /// Captures taken before two consecutive frames matched or the cap hit.
     pub captures: u32,
     /// False when frames were still changing at the cap: an animation, a
@@ -541,64 +559,74 @@ pub struct HiddenWorkspaceCapture {
 /// Captures a window through `grim -T <stableId>` (ext-foreign-toplevel
 /// image capture). Works for unfocused windows and windows on hidden
 /// workspaces, needs no portal consent and never changes focus.
-/// `window` comes from the listing the caller just resolved, which also
-/// recorded its stableId; a window missing from it is listed once more.
-pub async fn capture_window(window: &WindowInfo) -> Result<WindowCapture> {
+/// The window is looked up again, because it can have been covered or moved to
+/// another workspace since the caller listed it. It must still have the
+/// `noted` stableId, or without one the stableId of the last listing.
+pub async fn capture_window(window: &WindowInfo, noted: Option<&str>) -> Result<WindowCapture> {
     let window_id = window.window_id;
     let address = format!("0x{window_id:x}");
-    let cached = STABLE_IDS
-        .lock()
-        .ok()
-        .and_then(|cache| cache.as_ref()?.get(&window_id).cloned());
-    let stable_id = match cached {
-        Some(id) => id,
-        None => {
-            list_windows().await?;
-            STABLE_IDS
-                .lock()
-                .ok()
-                .and_then(|cache| cache.as_ref()?.get(&window_id).cloned())
-                .with_context(|| {
-                    format!("Hyprland window {address} has no stableId; it is no longer listed, or this Hyprland is too old for per-window capture")
-                })?
-        }
-    };
+    let noted = noted
+        .map(str::to_string)
+        .or_else(|| listed_stable_id(window_id));
+    let (clients, shown) =
+        tokio::join!(hyprctl_output_async(&["clients", "-j"]), shown_workspaces());
+    let clients = clients.context("failed to run hyprctl clients -j")?;
+    let (client, stable_id) = serde_json::from_slice::<Vec<HyprlandClient>>(&clients.stdout)
+        .context("failed to parse hyprctl clients -j output")?
+        .into_iter()
+        .find(|client| parse_hyprland_address(&client.address).is_ok_and(|id| id == window_id))
+        .and_then(|client| {
+            let stable_id = stable_id_text(client.stable_id.as_ref()?)?;
+            Some((client, stable_id))
+        })
+        .with_context(|| {
+            format!("Hyprland window {address} has no stableId; it is no longer listed, or this Hyprland is too old for per-window capture")
+        })?;
     if stable_id.is_empty() || !stable_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         bail!("Hyprland window {address} has an unexpected stableId {stable_id:?}");
     }
-    let workspace_id = window.workspace.map(i64::from);
-    let workspace_visible = match (workspace_id, visible_workspace_ids().await) {
-        (Some(id), Some(visible)) => Some(visible.contains(&id)),
-        _ => None,
-    };
+    if noted.is_some_and(|noted| noted != stable_id) {
+        bail!("Hyprland window {address} has closed, and another window has its address now");
+    }
+    let key = client.workspace.as_ref().and_then(HyprlandWorkspace::key);
+    // Unknown without an answer from monitors.
+    let shown = shown.zip(key).map(|(shown, key)| shown.contains(&key));
+    // Not drawn on a shown workspace: under a fullscreen or maximized window,
+    // or in an inactive group tab. Hyprland before 0.55 has no `visible`, so
+    // any window may be one of those.
+    let drawn = client.visible == Some(true) && shown == Some(true);
+    let hidden_workspace = client
+        .workspace
+        .filter(|_| shown == Some(false))
+        .and_then(|workspace| workspace.id.map(|id| id.to_string()).or(workspace.name));
 
     const MAX_CAPTURES: u32 = 8;
     const SETTLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
     let mut png = grim_toplevel(&stable_id, &address).await?;
-    let hidden_workspace = match (workspace_visible, workspace_id) {
-        (Some(false), Some(workspace)) => {
-            // Capture until two consecutive frames match: the first capture
-            // only wakes the client, and Chromium takes several rounds.
-            let mut captures = 1;
-            let mut settled = false;
-            while captures < MAX_CAPTURES {
-                tokio::time::sleep(SETTLE_INTERVAL).await;
-                let next = grim_toplevel(&stable_id, &address).await?;
-                captures += 1;
-                let same = next == png;
-                png = next;
-                if same && captures > 2 {
-                    settled = true;
-                    break;
-                }
+    let undrawn = if !drawn {
+        // Capture until two consecutive frames match: the first capture
+        // only wakes the client, and Chromium can still show an old frame in
+        // the second and third.
+        let mut captures = 1;
+        let mut settled = false;
+        while captures < MAX_CAPTURES {
+            tokio::time::sleep(SETTLE_INTERVAL).await;
+            let next = grim_toplevel(&stable_id, &address).await?;
+            captures += 1;
+            let same = next == png;
+            png = next;
+            if same && captures > 3 {
+                settled = true;
+                break;
             }
-            Some(HiddenWorkspaceCapture {
-                workspace,
-                captures,
-                settled,
-            })
         }
-        _ => None,
+        Some(UndrawnCapture {
+            hidden_workspace,
+            captures,
+            settled,
+        })
+    } else {
+        None
     };
     let (width, height) = crate::screenshot_impl::png_dimensions(&png)
         .context("grim -T did not return a usable PNG image")?;
@@ -606,7 +634,7 @@ pub async fn capture_window(window: &WindowInfo) -> Result<WindowCapture> {
         png,
         width,
         height,
-        hidden_workspace,
+        undrawn,
     })
 }
 
@@ -625,24 +653,16 @@ async fn grim_toplevel(stable_id: &str, address: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-async fn visible_workspace_ids() -> Option<Vec<i64>> {
+/// The keys of the workspaces on screen.
+async fn shown_workspaces() -> Option<Vec<String>> {
     let output = hyprctl_output_async(&["monitors", "-j"]).await.ok()?;
-    let monitors: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let ids = monitors
-        .as_array()?
-        .iter()
-        .flat_map(|monitor| {
-            ["activeWorkspace", "specialWorkspace"].map(|key| {
-                monitor
-                    .get(key)
-                    .and_then(|workspace| workspace.get("id"))
-                    .and_then(|id| id.as_i64())
-                    .filter(|id| *id != 0)
-            })
-        })
-        .flatten()
+    let monitors: Vec<HyprlandMonitorWorkspaces> = serde_json::from_slice(&output.stdout).ok()?;
+    let shown = monitors
+        .into_iter()
+        .flat_map(|monitor| [monitor.active, monitor.special])
+        .filter_map(|workspace| workspace?.key())
         .collect();
-    Some(ids)
+    Some(shown)
 }
 
 /// Raw `hyprctl devices -j` output, used to check the active keymap.
@@ -798,6 +818,7 @@ struct HyprlandClient {
     address: String,
     mapped: Option<bool>,
     hidden: Option<bool>,
+    visible: Option<bool>,
     at: Option<[i32; 2]>,
     size: Option<[u32; 2]>,
     monitor: Option<i32>,
@@ -819,6 +840,32 @@ struct HyprlandActiveWindow {
 #[derive(Debug, Deserialize)]
 struct HyprlandWorkspace {
     id: Option<i32>,
+    name: Option<String>,
+    address: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl HyprlandWorkspace {
+    /// What tells it from every other workspace. Since Hyprland 0.57, named and
+    /// special workspaces have a type and an address instead of an id, and two
+    /// of them can show the same name.
+    fn key(&self) -> Option<String> {
+        if let Some(id) = self.id {
+            return Some(id.to_string());
+        }
+        let address = self.address.as_ref().or(self.name.as_ref())?;
+        let kind = self.kind.as_deref().unwrap_or_default();
+        Some(format!("{kind} {address}"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct HyprlandMonitorWorkspaces {
+    #[serde(rename = "activeWorkspace")]
+    active: Option<HyprlandWorkspace>,
+    #[serde(rename = "specialWorkspace")]
+    special: Option<HyprlandWorkspace>,
 }
 
 impl TryFrom<HyprlandClient> for WindowInfo {

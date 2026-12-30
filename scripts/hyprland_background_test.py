@@ -11,6 +11,7 @@ focus change, and a
 target on a hidden workspace must be captured with grim -T until two frames
 match, never through the portal. No host input or screenshots.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -63,17 +64,17 @@ def rpc(proc, ident, method, params):
 
 
 def client(address, workspace, focused):
-    return dict(address=hex(address), mapped=True, hidden=False, at=[0, 0], size=[2, 2],
+    return dict(address=hex(address), mapped=True, hidden=False, visible=True, at=[0, 0], size=[2, 2],
         workspace=dict(id=workspace, name=str(workspace)), monitor=0,
         **{'class': 'fixture.App'}, title=f'fixture {address:x}', pid=os.getpid(),
         xwayland=False, focusHistoryID=0 if focused else 1, stableId=f'{address:x}')
 
 
-def png():
+def png(shade=0):
     def chunk(kind, data):
         return struct.pack('!I', len(data))+kind+data+struct.pack('!I', zlib.crc32(kind+data))
     image = b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('!IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
-    return image+chunk(b'IDAT', zlib.compress(b'\0'+b'\0'*6+b'\0'+b'\0'*6))+chunk(b'IEND', b'')
+    return image+chunk(b'IDAT', zlib.compress((b'\0'+bytes([shade])*6)*2))+chunk(b'IEND', b'')
 
 
 class HyprlandSocket(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -147,16 +148,20 @@ class BackgroundModeTests(unittest.TestCase):
             f'sys.stdout.buffer.write(open({str(self.root/"frame.png")!r},"rb").read())\n')
         clients = [client(TARGET, 9, False), client(FOCUSED, 1, True)]
         (self.root/'clients.json').write_text(json.dumps(clients))
-        self.command('hyprctl', '#!/usr/bin/python3\nimport json,sys\n'
+        self.command('hyprctl', '#!/usr/bin/python3\nimport json,os,sys\n'
             f'open({str(self.hyprctl_log)!r}, "a").write(json.dumps(sys.argv[1:])+"\\n")\n'
             'args=sys.argv[1:]\n'
             'if args[:1]==["-i"]: args=args[2:]\n'
             'plain=[a for a in args if a!="-j"]\n'
-            f'if plain==["clients"]: print(open({str(self.root/"clients.json")!r}).read())\n'
+            # A test's clients-after.json is the listing once keys were sent.
+            f'after=os.path.exists({str(self.root/"clients-after.json")!r}) and os.path.exists({str(self.socket_log)!r})\n'
+            f'if plain==["clients"] and os.path.exists({str(self.root/"clients-miss")!r}): os.remove({str(self.root/"clients-miss")!r}); sys.exit(1)\n'
+            f'elif plain==["clients"]: print(open({str(self.root)!r}+("/clients-after.json" if after else "/clients.json")).read())\n'
+            f'elif plain==["monitors"] and os.path.exists({str(self.root/"monitors.json")!r}): print(open({str(self.root/"monitors.json")!r}).read())\n'
             'elif plain==["monitors"]: print(json.dumps([{"id":0,"name":"FIX-1","x":0,"y":0,'
             '"width":2,"height":2,"scale":1.0,"focused":True,"activeWorkspace":{"id":1},'
             '"specialWorkspace":{"id":0}}]))\n'
-            f'elif plain==["activewindow"]: print(json.dumps({{"address":{hex(FOCUSED)!r}}}))\n'
+            f'elif plain==["activewindow"]: print(json.dumps({{"address":{hex(TARGET)!r} if after and os.path.exists({str(self.root/"focus-after")!r}) else {hex(FOCUSED)!r}}}))\n'
             f'elif plain==["devices"]: print(json.dumps({{"keyboards":[{{"name":"kb","main":True,'
             f'"active_keymap":open({str(self.keymap)!r}).read()}}]}}))\n'
             'elif args[:1]==["dispatch"]: print("ok")\n'
@@ -303,7 +308,7 @@ class BackgroundModeTests(unittest.TestCase):
         self.assertIn('settled', (state.get('screenshot') or {}).get('source', ''), state)
         self.assertIn('hidden workspace 9', state.get('message', ''))
         captures = self.grim_log.read_text().splitlines()
-        self.assertEqual(len(captures), 3, captures)
+        self.assertEqual(len(captures), 4, captures)
         self.assertTrue(all(c == f'-t png -T {TARGET:x} -' for c in captures), captures)
         self.assertFalse(self.portal_log.exists(), 'the portal captured the desktop')
         result, _ = self.call(proc, 'screenshot', dict(window_id=TARGET))
@@ -311,6 +316,160 @@ class BackgroundModeTests(unittest.TestCase):
         self.assertFalse(caption['window_raised'])
         self.assertFalse(self.portal_log.exists(), 'the portal captured the desktop')
         self.assertEqual(self.focus_dispatches(), [])
+
+    def test_screenshot_after_captures_the_unfocused_target(self):
+        proc = self.server()
+        for tool, arguments in (('press_key', dict(key='Return')), ('type_text', dict(text='a'))):
+            with self.subTest(tool=tool):
+                result, text = self.call(proc, tool, dict(
+                    window_id=TARGET, screenshot_after='window', **arguments))
+                state = result.get('structuredContent') or {}
+                self.assertTrue(state.get('ok'), text)
+                self.assertIn('hyprland-grim-toplevel', (state.get('screenshot') or {}).get('source', ''), state)
+                self.assertIn('hidden workspace 9', state.get('message', ''))
+                self.assertTrue(any(c['type'] == 'image' for c in result['content']))
+        captures = self.grim_log.read_text().splitlines()
+        self.assertTrue(all(c == f'-t png -T {TARGET:x} -' for c in captures), captures)
+        self.assertFalse(self.portal_log.exists(), 'the portal captured the desktop')
+        self.assertEqual(self.focus_dispatches(), [])
+
+    def test_screenshot_after_shows_an_unfocused_window_only_by_window_id(self):
+        # The key renames the target, and another window then has its old title.
+        def listing(target_title, other_title):
+            return json.dumps([dict(client(TARGET, 1, False), title=target_title),
+                               dict(client(0x7000, 1, False), title=other_title),
+                               client(FOCUSED, 1, True)])
+        (self.root/'clients.json').write_text(listing('document A', 'document B'))
+        (self.root/'clients-after.json').write_text(listing('document B', 'document A'))
+        for target in (dict(window_id=TARGET), dict(title='document A'), dict(app_id='fixture.App')):
+            for delivery in (dict(), dict(delivery='background')):
+                with self.subTest(target=target, delivery=delivery):
+                    for log in (self.socket_log, self.grim_log):
+                        log.unlink(missing_ok=True)
+                    result, text = self.call(self.server(), 'press_key', dict(
+                        key='Return', screenshot_after='window', **target, **delivery))
+                    self.assertIn(f'window = "address:{hex(TARGET)}"', ' ; '.join(self.batches()), text)
+                    state = result.get('structuredContent') or {}
+                    if 'window_id' in target:
+                        self.assertEqual((state.get('screenshot') or {}).get('window_title'), 'document B', state)
+                        self.assertEqual(self.grim_log.read_text().splitlines(), [f'-t png -T {TARGET:x} -'])
+                    else:
+                        self.assertIn('to be focused', state.get('screenshot_error') or '', state)
+                        self.assertFalse(self.grim_log.exists(), state)
+
+    def test_screenshot_after_refuses_a_window_at_the_address_of_a_closed_one(self):
+        # The key closes the target, and a new window gets its address.
+        (self.root/'clients.json').write_text(json.dumps([
+            client(TARGET, 1, False), client(FOCUSED, 1, True)]))
+        (self.root/'clients-after.json').write_text(json.dumps([
+            dict(client(TARGET, 1, False), stableId='9999'), client(FOCUSED, 1, True)]))
+        for focused, missed, reason in ((False, False, 'has closed'), (True, False, 'has closed'),
+                                        (True, True, 'could not be looked up')):
+            with self.subTest(focused=focused, missed=missed):
+                self.socket_log.unlink(missing_ok=True)
+                if focused:
+                    (self.root/'focus-after').touch()
+                proc = self.server()
+                if missed:
+                    (self.root/'clients-miss').touch()
+                result, _ = self.call(proc, 'press_key', dict(
+                    window_id=TARGET, key='Return', screenshot_after='window'))
+                state = result.get('structuredContent') or {}
+                self.assertTrue(state.get('ok'), state)
+                self.assertIn(reason, state.get('screenshot_error') or '', state)
+                self.assertFalse(any(c['type'] == 'image' for c in result['content']))
+                self.assertFalse(self.grim_log.exists(), 'the new window was captured')
+
+    def test_screenshot_after_refuses_the_replacement_of_a_focused_window(self):
+        # A focused target gets the desktop picture. The new window can have its
+        # address and focus before the lookup, or only when the picture is taken.
+        portal = self.root/'gnome-screenshot'
+        new = self.root/'new.json'
+        new.write_text(json.dumps([dict(client(FOCUSED, 1, True), stableId='9999')]))
+        for replaced in ('never', 'after the lookup', 'before the lookup'):
+            with self.subTest(replaced=replaced):
+                (self.root/'clients.json').write_text(json.dumps([client(FOCUSED, 1, True)]))
+                self.portal_log.unlink(missing_ok=True)
+                if replaced == 'after the lookup':
+                    portal.write_text(portal.read_text()+f'shutil.copyfile({str(new)!r},'
+                                      f'{str(self.root/"clients.json")!r})\n')
+                elif replaced == 'before the lookup':
+                    self.socket_log.unlink()
+                    (self.root/'clients-after.json').write_text(new.read_text())
+                result, _ = self.call(self.server(), 'press_key', dict(
+                    window_id=FOCUSED, key='Return', screenshot_after='window'))
+                state = result.get('structuredContent') or {}
+                self.assertTrue(state.get('ok'), state)
+                self.assertTrue(self.portal_log.exists())
+                shown = any(c['type'] == 'image' for c in result['content'])
+                self.assertEqual(shown, replaced == 'never', state)
+                if not shown:
+                    self.assertIn('has closed', state.get('screenshot_error') or '', state)
+
+    def test_hidden_workspace_without_id_is_captured_until_frames_match(self):
+        # Hyprland 0.57 gives named and special workspaces an address and no
+        # id, and two of them can show the same name.
+        def workspace(address, name):
+            return dict(address=address, type='special' if address.startswith('special:') else 'normal', name=name)
+        shown = workspace('dev1', 'dev')
+        (self.root/'monitors.json').write_text(json.dumps([{"id": 0, "name": "FIX-1", "x": 0, "y": 0,
+            "width": 2, "height": 2, "scale": 1.0, "focused": True, "activeWorkspace": shown,
+            "specialWorkspace": dict(address='', type='special', name='')}]))
+        proc = self.server()
+        for hidden in (workspace('special:x', 'special:x'), workspace('dev2', 'dev'), dict(shown, type='special')):
+            with self.subTest(hidden=hidden):
+                self.grim_log.unlink(missing_ok=True)
+                (self.root/'clients.json').write_text(json.dumps([
+                    dict(client(TARGET, 1, False), workspace=hidden),
+                    dict(client(FOCUSED, 1, True), workspace=shown)]))
+                result, _ = self.call(proc, 'get_app_state', dict(
+                    window_id=TARGET, include_screenshot=True, max_nodes=1))
+                state = result.get('structuredContent') or {}
+                self.assertIn('hidden workspace, settled', (state.get('screenshot') or {}).get('source', ''), state)
+                self.assertIn('hidden workspace '+hidden['name'], state.get('message', ''))
+                self.assertEqual(len(self.grim_log.read_text().splitlines()), 4)
+
+    def test_window_that_is_not_drawn_is_captured_until_frames_match(self):
+        # visible=False: under a fullscreen window, or in an inactive group tab.
+        # Hyprland before 0.55 has no visible, so any window may be one of those.
+        proc = self.server()
+        undrawn = ('hyprland-grim-toplevel (may not be drawn, settled)', 4)
+        for visible, (source, captures) in ((False, undrawn), (None, undrawn),
+                                            (True, ('hyprland-grim-toplevel', 1))):
+            with self.subTest(visible=visible):
+                self.grim_log.unlink(missing_ok=True)
+                target = dict(client(TARGET, 1, False), visible=visible)
+                if visible is None:
+                    del target['visible']
+                (self.root/'clients.json').write_text(json.dumps([target, client(FOCUSED, 1, True)]))
+                result, _ = self.call(proc, 'get_app_state', dict(
+                    window_id=TARGET, include_screenshot=True, max_nodes=1))
+                state = result.get('structuredContent') or {}
+                self.assertEqual((state.get('screenshot') or {}).get('source'), source, state)
+                self.assertEqual(len(self.grim_log.read_text().splitlines()), captures)
+
+    def test_undrawn_window_is_captured_past_an_old_frame_that_repeats(self):
+        # Chromium after two quick changes: the second and third capture match,
+        # but only the fourth shows the last change.
+        frames = [png(1), png(2), png(2), png(3), png(3)]
+        for number, frame in enumerate(frames):
+            (self.root/f'frame-{number}.png').write_bytes(frame)
+        self.command('grim', '#!/usr/bin/python3\nimport sys\n'
+            f'log=open({str(self.grim_log)!r}, "a+"); log.seek(0); number=len(log.readlines())\n'
+            'log.write(" ".join(sys.argv[1:])+"\\n")\n'
+            f'sys.stdout.buffer.write(open(f"{self.root}/frame-{{number}}.png","rb").read())\n')
+        result, text = self.call(self.server(), 'press_key', dict(
+            window_id=TARGET, key='Return', screenshot_after='window'))
+        image = next((c['data'] for c in result['content'] if c['type'] == 'image'), '')
+        self.assertEqual(base64.b64decode(image), frames[-1], text)
+
+    def test_window_is_captured_until_frames_match_when_monitors_do_not_answer(self):
+        (self.root/'monitors.json').write_text('')
+        result, _ = self.call(self.server(), 'get_app_state', dict(
+            window_id=TARGET, include_screenshot=True, max_nodes=1))
+        state = result.get('structuredContent') or {}
+        self.assertEqual((state.get('screenshot') or {}).get('source'),
+                         'hyprland-grim-toplevel (may not be drawn, settled)', state)
 
     def test_opt_out_keeps_focus_then_type(self):
         self.env.pop('COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND')

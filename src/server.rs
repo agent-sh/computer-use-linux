@@ -1109,7 +1109,7 @@ impl ComputerUseLinux {
             let result: Result<ScreenshotCapture> = async {
                 let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
                 if let Some(window) = window_context.as_ref() {
-                    if let Some(capture) = self.hyprland_background_capture(window).await {
+                    if let Some(capture) = self.hyprland_background_capture(window, None).await {
                         screenshot_captured = Some(capture.is_ok());
                         let (raw, note) = capture?;
                         capture_note = note;
@@ -1500,7 +1500,7 @@ impl ComputerUseLinux {
         }
         let windows = list_windows().await.ok()?;
         let window = resolve_window_target(&windows, target).ok()?.clone();
-        let (raw, note) = match self.hyprland_background_capture(&window).await? {
+        let (raw, note) = match self.hyprland_background_capture(&window, None).await? {
             Ok(capture) => capture,
             Err(error) => return Some(Err(error.context("targeted screenshot failed"))),
         };
@@ -2772,7 +2772,7 @@ impl ComputerUseLinux {
         &self,
         Parameters(params): Parameters<ActionParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let capture = params.capture.clone();
+        let capture = action_capture(&params.capture, params.target.window_id).await;
         let requested_action = requested_or_primary_action(params.action.as_deref());
         let screenshot_target = params.target.window_target();
         let (Json(output), target) = self
@@ -2809,7 +2809,7 @@ impl ComputerUseLinux {
         &self,
         Parameters(params): Parameters<SetValueParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let capture = params.capture.clone();
+        let capture = action_capture(&params.capture, params.target.window_id).await;
         let screenshot_target = params.target.window_target();
         let (output, verified, target) = self.dispatch_set_value(params).await;
         self.finish_set_value_output(
@@ -3876,7 +3876,7 @@ impl ComputerUseLinux {
         &self,
         Parameters(params): Parameters<PressKeyParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let capture = params.capture.clone();
+        let capture = action_capture(&params.capture, params.window_id).await;
         let target = params.window_target();
         let (output, raised, report, shown) = match params.background.background() {
             Ok(false) => {
@@ -4282,7 +4282,7 @@ impl ComputerUseLinux {
         &self,
         Parameters(params): Parameters<TypeTextParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let capture = params.capture.clone();
+        let capture = action_capture(&params.capture, params.window_id).await;
         let target = params.window_target();
         let (output, raised, report, shown) = match params.background.background() {
             Ok(false) => {
@@ -5441,6 +5441,15 @@ fn optional_screenshot_after_schema(_gen: &mut schemars::SchemaGenerator) -> sch
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 struct PostActionCaptureParams {
+    /// Not a parameter: the stableId of the unfocused window a Hyprland
+    /// background action names by window_id, read before it acts, or why the
+    /// window is unknown.
+    #[serde(skip)]
+    background_stable_id: Option<Result<String, String>>,
+    /// Not a parameter either: the stableId when that window had the focus
+    /// already. It gets the desktop crop, so it is compared after the picture.
+    #[serde(skip)]
+    focused_stable_id: Option<String>,
     /// After the action, `true` or `"screen"` captures the desktop, `"window"` the
     /// target or focused window, and `false` disables capture.
     /// The niri window fallback shows a desktop notification and replaces the
@@ -5583,6 +5592,44 @@ impl PostActionCaptureParams {
             quality: self.quality,
         }
     }
+}
+
+/// The capture parameters of an action, with the window it is about to work on
+/// noted for the screenshot after it. In Hyprland background mode that window
+/// can stay unfocused, and only its `window_id` names it for sure: the action
+/// can change a title, and an app_id or pid can have several windows.
+async fn action_capture(
+    params: &PostActionCaptureParams,
+    window_id: Option<u64>,
+) -> PostActionCaptureParams {
+    let mut capture = params.clone();
+    if window_id.is_some()
+        && capture.screenshot_scope() == Some(ScreenshotAfterScope::Window)
+        && crate::hyprland_input::background_enabled()
+    {
+        let windows = list_windows().await.unwrap_or_default();
+        match windows
+            .iter()
+            .find(|window| Some(window.window_id) == window_id)
+        {
+            Some(window) if window.backend != registry::HYPRLAND_BACKEND => {}
+            Some(window) => {
+                let noted = crate::windowing::backends::hyprland::listed_stable_id(window.window_id);
+                if window.focused {
+                    capture.focused_stable_id = noted;
+                } else {
+                    capture.background_stable_id = noted.map(Ok);
+                }
+            }
+            // The action can still find it, but a picture taken after it could
+            // be of a new window at the same address.
+            None => capture.background_stable_id = Some(Err(
+                "the target window could not be looked up before the action; take a separate screenshot"
+                    .to_string(),
+            )),
+        }
+    }
+    capture
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
@@ -8018,6 +8065,11 @@ impl ComputerUseLinux {
                         return Err(error);
                     }
                 }
+                let noted = capture
+                    .background_stable_id
+                    .clone()
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?;
                 let _pipeline = crate::screenshot_impl::screenshot_pipeline_permit().await?;
                 let crop_window = match scope {
                     ScreenshotAfterScope::Screen => None,
@@ -8026,18 +8078,15 @@ impl ComputerUseLinux {
                             .resolve_post_action_window(target, fallback_window)
                             .await
                             .context("targeted post-action screenshot failed")?;
-                        ensure_post_action_crop_shows_target(raised, target, &window)?;
+                        if noted.is_none() {
+                            ensure_post_action_crop_shows_target(raised, target, &window)?;
+                        }
                         resolved_window = Some(window.clone());
                         Some(window)
                     }
                 };
                 let window_label = crop_window.as_ref().and_then(|window| window.title.clone());
-                let niri_direct_window = crop_window
-                    .as_ref()
-                    .filter(|window| niri_window_capture_applies(window));
-                let niri_direct_capture = niri_direct_window.is_some();
-                let mut clipboard_note = None;
-                let raw_capture = {
+                let (raw_capture, direct_capture, direct_note) = {
                     let hold_started = std::time::Instant::now();
                     let _hold = self.indicator.hold_for_capture().await?;
                     if !cfg!(test) {
@@ -8047,25 +8096,47 @@ impl ComputerUseLinux {
                             sleep(remaining).await;
                         }
                     }
-                    if let Some(window) = niri_direct_window {
-                        let (raw_capture, note) = capture_niri_window(window)
-                            .await
-                            .context("post-action screenshot failed")?;
-                        clipboard_note = note;
-                        raw_capture
-                    } else {
-                        capture_screenshot_raw()
-                            .await
-                            .context("post-action screenshot failed")?
+                    let direct = match crop_window.as_ref() {
+                        Some(window) if niri_window_capture_applies(window) => {
+                            Some(capture_niri_window(window).await)
+                        }
+                        Some(window) if noted.is_some() => {
+                            self.hyprland_background_capture(window, noted.as_deref())
+                                .await
+                        }
+                        _ => None,
+                    };
+                    match direct {
+                        Some(capture) => {
+                            let (raw, note) = capture.context("post-action screenshot failed")?;
+                            (raw, true, note)
+                        }
+                        None => {
+                            let raw = capture_screenshot_raw()
+                                .await
+                                .context("post-action screenshot failed")?;
+                            if let (Some(window), Some(noted)) =
+                                (crop_window.as_ref(), capture.focused_stable_id.as_deref())
+                            {
+                                crate::windowing::backends::hyprland::ensure_still_open(
+                                    window.window_id,
+                                    noted,
+                                )
+                                .await
+                                .context("post-action screenshot failed")?;
+                            }
+                            (raw, false, None)
+                        }
                     }
                 };
-                if !niri_direct_capture {
+                if !direct_capture {
                     self.cache_desktop_size(raw_capture.width, raw_capture.height);
                     self.note_capture_space(&raw_capture).await;
                 }
-                // A niri capture is never off screen; its note is about the clipboard.
-                let capture_note = if niri_direct_capture {
-                    clipboard_note
+                // A direct capture holds the whole window, so it is never off
+                // screen; its note is about the clipboard or the repeated capture.
+                let capture_note = if direct_capture {
+                    direct_note
                 } else {
                     match crop_window
                         .as_ref()
@@ -8075,7 +8146,7 @@ impl ComputerUseLinux {
                         None => None,
                     }
                 };
-                let (raw_for_payload, cropped) = if niri_direct_capture {
+                let (raw_for_payload, cropped) = if direct_capture {
                     (raw_capture, true)
                 } else {
                     match crop_window.as_ref() {
@@ -8871,43 +8942,55 @@ impl ComputerUseLinux {
     /// unfocused Hyprland window, capture just that window with `grim -T`
     /// instead of raising it or grabbing the desktop through the portal.
     /// Returns `None` to fall through to the regular capture path. The note
-    /// explains the repeated capture used for windows on hidden workspaces.
+    /// explains the repeated capture used for windows Hyprland does not draw.
+    /// With a `noted` stableId, the window it named had no focus before the
+    /// action, and is captured alone even if it has the focus now.
     async fn hyprland_background_capture(
         &self,
         window: &WindowInfo,
+        noted: Option<&str>,
     ) -> Option<Result<(RawScreenshotCapture, Option<String>)>> {
         if !crate::hyprland_input::background_enabled()
             || window.backend != registry::HYPRLAND_BACKEND
-            || window.focused
+            || (window.focused && noted.is_none())
         {
             return None;
         }
         let result = async {
                 let capture =
-                    crate::windowing::backends::hyprland::capture_window(window).await?;
-                let note = capture.hidden_workspace.as_ref().map(|hidden| {
-                    let state = if hidden.settled {
+                    crate::windowing::backends::hyprland::capture_window(window, noted).await?;
+                let note = capture.undrawn.as_ref().map(|undrawn| {
+                    let place = match &undrawn.hidden_workspace {
+                        Some(workspace) => format!("is on hidden workspace {workspace}"),
+                        None => "may not be drawn on screen, for example under a fullscreen window or in an inactive group tab".to_string(),
+                    };
+                    let state = if undrawn.settled {
                         "the last two frames matched, so the image is current"
                     } else {
                         "frames were still changing (animation, caret or loading), so details may lag"
                     };
                     format!(
-                        "Window_id {} is on hidden workspace {}, which Hyprland does not repaint; it was captured {} times so the window drew current frames, and {state}. The accessibility tree stays authoritative.",
-                        window.window_id, hidden.workspace, hidden.captures
+                        "Window_id {} {place}. Hyprland does not repaint a window it isn't drawing; this one was captured {} times so the window drew current frames, and {state}. The accessibility tree stays authoritative.",
+                        window.window_id, undrawn.captures
                     )
                 });
-                let source = match &capture.hidden_workspace {
-                    Some(hidden) if hidden.settled => {
-                        "hyprland-grim-toplevel (hidden workspace, settled)"
-                    }
-                    Some(_) => "hyprland-grim-toplevel (hidden workspace, still changing)",
-                    None => "hyprland-grim-toplevel",
+                let source = match &capture.undrawn {
+                    Some(undrawn) => format!(
+                        "hyprland-grim-toplevel ({}, {})",
+                        if undrawn.hidden_workspace.is_some() {
+                            "hidden workspace"
+                        } else {
+                            "may not be drawn"
+                        },
+                        if undrawn.settled { "settled" } else { "still changing" },
+                    ),
+                    None => "hyprland-grim-toplevel".to_string(),
                 };
                 Ok((
                     RawScreenshotCapture {
                         mime_type: "image/png".to_string(),
                         bytes: capture.png,
-                        source: source.to_string(),
+                        source,
                         width: capture.width,
                         height: capture.height,
                     },
