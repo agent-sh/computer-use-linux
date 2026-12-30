@@ -7889,7 +7889,8 @@ impl ComputerUseLinux {
                     Ok(window) => (Some(window.clone()), None),
                     Err(error) => (None, Some(format!("{error:#}"))),
                 };
-                (window, error, None, true, listing.failed_backends)
+                let enumerated = listing_rules_out_app_id(&listing.windows, &target);
+                (window, error, None, enumerated, listing.failed_backends)
             }
             Err(error) => {
                 let error = format!("{error:#}");
@@ -8886,13 +8887,15 @@ impl ComputerUseLinux {
             // A failed lookup against a successfully enumerated desktop is
             // authoritative. Only an unavailable backend permits an AT-SPI-only
             // fallback. Higher-priority window selectors must not contradict
-            // the explicit app identity either.
+            // the explicit app identity either, unless AT-SPI listed the
+            // window: its app name says nothing about the desktop file.
             let rejected = window_enumerated && window_context.is_none();
             let contradictory = window_context.is_some_and(|window| {
-                !window
-                    .app_id
-                    .as_deref()
-                    .is_some_and(|actual| crate::windows::app_id_matches(actual, app_id))
+                window.backend != GNOME_ATSPI_BACKEND
+                    && !window
+                        .app_id
+                        .as_deref()
+                        .is_some_and(|actual| crate::windows::app_id_matches(actual, app_id))
             });
             if rejected || contradictory {
                 return Some(UNMATCHABLE_ACCESSIBILITY_APP_FILTER.to_string());
@@ -12426,6 +12429,13 @@ fn select_accessibility_app_id_filter(
         return UNMATCHABLE_ACCESSIBILITY_APP_FILTER.to_string();
     }
     first.object_ref.clone()
+}
+
+/// Whether a listing without a match proves that the requested app has no
+/// window. AT-SPI lists app names instead of desktop files, so only a
+/// `window_id` missing from its list proves it.
+fn listing_rules_out_app_id(windows: &[WindowInfo], target: &WindowTarget) -> bool {
+    target.window_id.is_some() || window_backend(windows.iter()) != GNOME_ATSPI_BACKEND
 }
 
 /// What finds the app of a listed window that its pid does not: its title,
@@ -20123,6 +20133,62 @@ esac
                 })
                 .await;
             assert_eq!(filter.as_deref(), Some(":1.40/root"));
+        }
+    }
+
+    #[tokio::test]
+    async fn app_id_that_atspi_does_not_know_leaves_the_pid_or_the_app_name_to_decide() {
+        let backend = ComputerUseLinux::default();
+        let window = |window_id, app: &str, pid| {
+            let mut window = window_info(window_id, Some("Draft"), Some(app), None, Some(pid));
+            window.backend = GNOME_ATSPI_BACKEND.to_string();
+            window
+        };
+        let one = vec![window(1, "gnome-text-editor", 7)];
+        let two = vec![
+            window(1, "gnome-text-editor", 7),
+            window(2, "gnome-text-editor", 7),
+        ];
+        let kwrite = vec![window(1, "KWrite", 7)];
+        let editor = "org.gnome.TextEditor";
+        for (windows, target, expected) in [
+            (
+                &one,
+                serde_json::json!({ "pid": 7, "app_id": editor }),
+                None,
+            ),
+            (
+                &two,
+                serde_json::json!({ "pid": 7, "app_id": editor }),
+                None,
+            ),
+            (
+                &kwrite,
+                serde_json::json!({ "app_id": "org.kde.kwrite" }),
+                Some(":1.40/root"),
+            ),
+            (
+                &one,
+                serde_json::json!({ "app_id": editor }),
+                Some(UNMATCHABLE_ACCESSIBILITY_APP_FILTER),
+            ),
+            (
+                &one,
+                serde_json::json!({ "window_id": 9, "pid": 7, "app_id": editor }),
+                Some(UNMATCHABLE_ACCESSIBILITY_APP_FILTER),
+            ),
+        ] {
+            let params: GetAppStateParams = serde_json::from_value(target.clone()).unwrap();
+            let requested = params.window_target();
+            let filter = backend
+                .resolve_accessibility_app_filter_with(
+                    &params,
+                    resolve_window_target(windows, &requested).ok(),
+                    listing_rules_out_app_id(windows, &requested),
+                    || async { Ok(vec![accessible_app(":1.40/root", "KWrite")]) },
+                )
+                .await;
+            assert_eq!(filter.as_deref(), expected, "{target}");
         }
     }
 
