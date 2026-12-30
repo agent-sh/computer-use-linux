@@ -350,6 +350,22 @@ impl Indicator {
         let _ = self.peer.set(peer);
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test_socket(path: &Path) -> Self {
+        let socket = client_socket().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        Self {
+            enabled: true,
+            mask_text: false,
+            agent_override: None,
+            peer: OnceLock::new(),
+            socket: Some(socket),
+            path: Some(path.to_path_buf()),
+            overlay: Mutex::new(Overlay::Unavailable),
+            capture_handshake: tokio::sync::Mutex::new(()),
+        }
+    }
+
     fn agent(&self) -> String {
         if let Some(name) = &self.agent_override {
             return name.clone();
@@ -433,13 +449,16 @@ impl Indicator {
         self.send(&event).await;
     }
 
-    /// Shows entered text; `set_value` and `secret` are always masked.
+    /// Shows entered text; `set_value`, `secret`, and text containing control
+    /// characters (which can move focus into a password field) are always masked.
     pub(crate) async fn text(&self, tool: &str, text: &str, secret: bool) {
+        let has_control = text.chars().any(char::is_control);
         let event = IndicatorEvent {
-            // An app can change a settable field to a password after the snapshot.
+            // An app can change a settable field to a password after the snapshot,
+            // and a control character such as Tab or Enter can move focus into one.
             text: Some(shown_text(
                 text,
-                self.mask_text || secret || tool == "set_value",
+                self.mask_text || secret || has_control || tool == "set_value",
             )),
             ..self.event(tool)
         };
@@ -987,6 +1006,33 @@ mod tests {
         let len = overlay.recv(&mut buf).unwrap();
         let event: IndicatorEvent = serde_json::from_slice(&buf[..len]).unwrap();
         assert_eq!(event.text.as_deref(), Some("••••••••"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn text_with_control_characters_is_masked_even_for_public_fields() {
+        let dir = scratch_dir("control-char-mask");
+        let socket = dir.join(SOCKET_NAME);
+        let overlay = UnixDatagram::bind(&socket).unwrap();
+        overlay
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let sender = sender_for(&socket, true);
+        let mut buf = [0u8; 512];
+        for text in ["dummy-user\tdummy-password", "dummy-user\ndummy-password"] {
+            sender.text("type_text", text, false).await;
+            let len = overlay.recv(&mut buf).unwrap();
+            let event: IndicatorEvent = serde_json::from_slice(&buf[..len]).unwrap();
+            assert_eq!(
+                event.text.as_deref(),
+                Some("••••••••"),
+                "control-character text must be masked: {text:?}"
+            );
+        }
+        sender.text("type_text", "dummy-plain", false).await;
+        let len = overlay.recv(&mut buf).unwrap();
+        let event: IndicatorEvent = serde_json::from_slice(&buf[..len]).unwrap();
+        assert_eq!(event.text.as_deref(), Some("dummy-plain"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

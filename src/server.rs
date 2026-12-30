@@ -13718,6 +13718,17 @@ impl ComputerUseLinux {
             crate::devtools::key_supported(chord).map_err(BackgroundRefusal::NoRoute)?;
         }
         let port = crate::devtools::configured_port().map_err(BackgroundRefusal::NoRoute)?;
+        self.background_browser_tab_on_port(port, selector, input, chord)
+            .await
+    }
+
+    async fn background_browser_tab_on_port(
+        &self,
+        port: u16,
+        selector: &str,
+        input: BackgroundInput<'_>,
+        chord: Option<&crate::background_input::Chord>,
+    ) -> BackgroundResult<String> {
         let tabs = crate::devtools::list_tabs(port)
             .await
             .map_err(|error| BackgroundRefusal::NoRoute(format!("{error:#}")))?;
@@ -13744,7 +13755,8 @@ impl ComputerUseLinux {
                 }
             }
             (BackgroundInput::Key(key), Some(chord)) => {
-                self.indicator.keys(key, false).await;
+                // The tab's field is unknown until DevTools reads it.
+                self.indicator.keys(key, true).await;
                 crate::devtools::press_key(port, &tab, chord)
                     .await
                     .map(|field| format!(
@@ -13793,7 +13805,8 @@ impl ComputerUseLinux {
         let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
         let result = match (input, chord) {
             (BackgroundInput::Text(text), _) => {
-                self.indicator.text("type_text", text, false).await;
+                // Terminals may be at an obscured password prompt, matching focused terminal masking.
+                self.indicator.text("type_text", text, true).await;
                 bg::terminal_send_text(channel, tty, text)
                     .await
                     .map_err(|error| format!("{route} on {}: {error:#}", tty.display()))
@@ -13803,7 +13816,7 @@ impl ComputerUseLinux {
                     ))
             }
             (BackgroundInput::Key(key), Some(chord)) => {
-                self.indicator.keys(key, false).await;
+                self.indicator.keys(key, true).await;
                 bg::terminal_send_key(channel, tty, chord)
                     .await
                     .map_err(|error| format!("{route} on {}: {error}", tty.display()))
@@ -23018,6 +23031,179 @@ esac
             .await
             .unwrap();
         assert_eq!(plain, WtypeTextMode::Argument);
+    }
+
+    #[tokio::test]
+    async fn background_terminal_masks_indicator_text_and_keys() {
+        use std::os::unix::net::UnixDatagram;
+        let dir = crate::test_sockets::socket_fixture(
+            &format!("cul-bg-term-ind-{}", std::process::id()),
+            crate::indicator::SOCKET_NAME,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let overlay_path = dir.join(crate::indicator::SOCKET_NAME);
+        let overlay = UnixDatagram::bind(&overlay_path).unwrap();
+        overlay
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let tmux_sock = dir.join("tmux.sock");
+        let tty_file = dir.join("pane.tty");
+        let status = std::process::Command::new("tmux")
+            .args([
+                "-S",
+                tmux_sock.to_str().unwrap(),
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "indtest",
+                "-x",
+                "80",
+                "-y",
+                "24",
+                &format!(
+                    "sh -c 'tty > \"{}\"; exec cat >/dev/null'",
+                    tty_file.display()
+                ),
+            ])
+            .status()
+            .expect("spawn tmux");
+        assert!(status.success(), "tmux new-session failed");
+        let mut pane_tty = String::new();
+        for _ in 0..50 {
+            if let Ok(contents) = std::fs::read_to_string(&tty_file) {
+                let trimmed = contents.trim();
+                if !trimmed.is_empty() {
+                    pane_tty = trimmed.to_string();
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!pane_tty.is_empty(), "pane tty was not recorded");
+
+        let server = ComputerUseLinux {
+            indicator: Arc::new(crate::indicator::Indicator::for_test_socket(&overlay_path)),
+            ..ComputerUseLinux::default()
+        };
+        let text_res = server
+            .background_terminal(
+                Path::new(&pane_tty),
+                None,
+                BackgroundInput::Text("dummy-sudo-secret"),
+                None,
+            )
+            .await;
+        let chord = crate::background_input::Chord {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            meta: false,
+            key: "s".to_string(),
+        };
+        let key_res = server
+            .background_terminal(
+                Path::new(&pane_tty),
+                None,
+                BackgroundInput::Key("s"),
+                Some(&chord),
+            )
+            .await;
+
+        let _ = std::process::Command::new("tmux")
+            .args(["-S", tmux_sock.to_str().unwrap(), "kill-server"])
+            .status();
+
+        assert!(text_res.is_ok(), "{text_res:?}");
+        assert!(key_res.is_ok(), "{key_res:?}");
+
+        let mut buf = [0u8; 512];
+        let len = overlay.recv(&mut buf).unwrap();
+        let text_event: crate::indicator::IndicatorEvent =
+            serde_json::from_slice(&buf[..len]).unwrap();
+        assert_eq!(
+            text_event.text.as_deref(),
+            Some("••••••••"),
+            "background terminal text must be masked: {text_event:?}"
+        );
+        let len = overlay.recv(&mut buf).unwrap();
+        let key_event: crate::indicator::IndicatorEvent =
+            serde_json::from_slice(&buf[..len]).unwrap();
+        assert_eq!(
+            key_event.keys,
+            vec!["••••••••"],
+            "background terminal keys must be masked: {key_event:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn background_browser_tab_masks_indicator_keys() {
+        use std::os::unix::net::UnixDatagram;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = crate::test_sockets::socket_fixture(
+            &format!("cul-bg-tab-ind-{}", std::process::id()),
+            crate::indicator::SOCKET_NAME,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let overlay_path = dir.join(crate::indicator::SOCKET_NAME);
+        let overlay = UnixDatagram::bind(&overlay_path).unwrap();
+        overlay
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake_devtools = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req).await;
+                let body = r#"[{"id":"tab1","type":"page","title":"Login","url":"https://example.invalid"}]"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+            // Drop any second connection (WebSocket attempt); the indicator
+            // event is already emitted before press_key connects.
+            if let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        let server = ComputerUseLinux {
+            indicator: Arc::new(crate::indicator::Indicator::for_test_socket(&overlay_path)),
+            ..ComputerUseLinux::default()
+        };
+        let chord = crate::background_input::Chord {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            meta: false,
+            key: "p".to_string(),
+        };
+        let _ = server
+            .background_browser_tab_on_port(port, "tab1", BackgroundInput::Key("p"), Some(&chord))
+            .await;
+        let _ = fake_devtools.await;
+
+        let mut buf = [0u8; 512];
+        let len = overlay.recv(&mut buf).unwrap();
+        let key_event: crate::indicator::IndicatorEvent =
+            serde_json::from_slice(&buf[..len]).unwrap();
+        assert_eq!(
+            key_event.keys,
+            vec!["••••••••"],
+            "background browser tab keys must be masked: {key_event:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
