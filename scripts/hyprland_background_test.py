@@ -305,8 +305,13 @@ class BackgroundModeTests(unittest.TestCase):
         result, _ = self.call(proc, 'get_app_state', dict(
             window_id=TARGET, include_screenshot=True, max_nodes=1))
         state = result.get('structuredContent') or {}
-        self.assertIn('settled', (state.get('screenshot') or {}).get('source', ''), state)
+        # kitty draws nothing on a hidden workspace, so frames that never
+        # change do not show that the picture is current.
+        self.assertEqual((state.get('screenshot') or {}).get('source'),
+                         'hyprland-grim-toplevel (hidden workspace, unchanged, may be old)', state)
         self.assertIn('hidden workspace 9', state.get('message', ''))
+        self.assertIn('can be older', state.get('message', ''))
+        self.assertNotIn('is current', state.get('message', ''))
         captures = self.grim_log.read_text().splitlines()
         self.assertEqual(len(captures), 4, captures)
         self.assertTrue(all(c == f'-t png -T {TARGET:x} -' for c in captures), captures)
@@ -437,7 +442,7 @@ class BackgroundModeTests(unittest.TestCase):
                 result, _ = self.call(proc, 'get_app_state', dict(
                     window_id=TARGET, include_screenshot=True, max_nodes=1))
                 state = result.get('structuredContent') or {}
-                self.assertIn('hidden workspace, settled', (state.get('screenshot') or {}).get('source', ''), state)
+                self.assertIn('hidden workspace, unchanged, may be old', (state.get('screenshot') or {}).get('source', ''), state)
                 self.assertIn('hidden workspace '+hidden['name'], state.get('message', ''))
                 self.assertEqual(len(self.grim_log.read_text().splitlines()), 4)
 
@@ -474,6 +479,10 @@ class BackgroundModeTests(unittest.TestCase):
             window_id=TARGET, key='Return', screenshot_after='window'))
         image = next((c['data'] for c in result['content'] if c['type'] == 'image'), '')
         self.assertEqual(base64.b64decode(image), frames[-1], text)
+        state = result.get('structuredContent') or {}
+        self.assertEqual((state.get('screenshot') or {}).get('source'),
+                         'hyprland-grim-toplevel (hidden workspace, settled)', state)
+        self.assertIn('is current', state.get('message', ''))
 
     def test_window_is_captured_until_frames_match_when_monitors_do_not_answer(self):
         (self.root/'monitors.json').write_text('')
@@ -481,7 +490,8 @@ class BackgroundModeTests(unittest.TestCase):
             window_id=TARGET, include_screenshot=True, max_nodes=1))
         state = result.get('structuredContent') or {}
         self.assertEqual((state.get('screenshot') or {}).get('source'),
-                         'hyprland-grim-toplevel (may not be drawn, settled)', state)
+                         'hyprland-grim-toplevel (may not be drawn, unchanged, may be old)', state)
+        self.assertNotIn('is current', state.get('message', ''))
 
     def test_opt_out_keeps_focus_then_type(self):
         self.env.pop('COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND')

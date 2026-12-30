@@ -9037,13 +9037,15 @@ impl ComputerUseLinux {
                         Some(workspace) => format!("is on hidden workspace {workspace}"),
                         None => "may not be drawn on screen, for example under a fullscreen window or in an inactive group tab".to_string(),
                     };
-                    let state = if undrawn.settled {
-                        "the last two frames matched, so the image is current"
+                    let state = if undrawn.may_be_old() {
+                        "All captures matched. Some apps, such as kitty, draw nothing on a hidden workspace, so the image can be older than the window's last change; to be sure, show the window and capture it again"
+                    } else if undrawn.settled {
+                        "The last two frames matched, so the image is current"
                     } else {
-                        "frames were still changing (animation, caret or loading), so details may lag"
+                        "Frames were still changing (animation, caret or loading), so details may lag"
                     };
                     format!(
-                        "Window_id {} {place}. Hyprland does not repaint a window it isn't drawing; this one was captured {} times so the window drew current frames, and {state}. The accessibility tree stays authoritative.",
+                        "Window_id {} {place}. Hyprland does not repaint a window it isn't drawing; this one was captured {} times to make it draw. {state}. The accessibility tree stays authoritative.",
                         window.window_id, undrawn.captures
                     )
                 });
@@ -9055,7 +9057,13 @@ impl ComputerUseLinux {
                         } else {
                             "may not be drawn"
                         },
-                        if undrawn.settled { "settled" } else { "still changing" },
+                        if undrawn.may_be_old() {
+                            "unchanged, may be old"
+                        } else if undrawn.settled {
+                            "settled"
+                        } else {
+                            "still changing"
+                        },
                     ),
                     None => "hyprland-grim-toplevel".to_string(),
                 };

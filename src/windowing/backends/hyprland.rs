@@ -549,11 +549,26 @@ pub struct UndrawnCapture {
     /// The hidden workspace the window is on. None when its workspace shows
     /// but the window may not, for example under a fullscreen window.
     pub hidden_workspace: Option<String>,
+    /// Whether the window's workspace is known to be on screen. False also when
+    /// the monitors did not answer.
+    pub workspace_shown: bool,
     /// Captures taken before two consecutive frames matched or the cap hit.
     pub captures: u32,
     /// False when frames were still changing at the cap: an animation, a
     /// blinking caret, or a page that is still loading.
     pub settled: bool,
+    /// Whether any capture differed from the one before, which shows that the
+    /// client draws.
+    pub redrawn: bool,
+}
+
+impl UndrawnCapture {
+    /// Whether the picture can be older than the window's last change. Hyprland
+    /// suspends windows on hidden workspaces, and some clients (kitty) then
+    /// draw nothing at all, so matching frames do not show that one is current.
+    pub fn may_be_old(&self) -> bool {
+        !self.workspace_shown && self.settled && !self.redrawn
+    }
 }
 
 /// Captures a window through `grim -T <stableId>` (ext-foreign-toplevel
@@ -609,11 +624,13 @@ pub async fn capture_window(window: &WindowInfo, noted: Option<&str>) -> Result<
         // the second and third.
         let mut captures = 1;
         let mut settled = false;
+        let mut redrawn = false;
         while captures < MAX_CAPTURES {
             tokio::time::sleep(SETTLE_INTERVAL).await;
             let next = grim_toplevel(&stable_id, &address).await?;
             captures += 1;
             let same = next == png;
+            redrawn |= !same;
             png = next;
             if same && captures > 3 {
                 settled = true;
@@ -622,8 +639,10 @@ pub async fn capture_window(window: &WindowInfo, noted: Option<&str>) -> Result<
         }
         Some(UndrawnCapture {
             hidden_workspace,
+            workspace_shown: shown == Some(true),
             captures,
             settled,
+            redrawn,
         })
     } else {
         None
