@@ -1090,13 +1090,7 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
             return matches.next().is_none().then_some(*index);
         }
     }
-    let decorated = |name: &str| {
-        let name = name.to_lowercase();
-        !name.is_empty()
-            && lowered.strip_prefix(&name).is_some_and(|rest| {
-                rest.starts_with(" (") || rest.starts_with(" - ") || rest.starts_with(" \u{2014} ")
-            })
-    };
+    let decorated = |name: &str| window_name_matches_decorated_title(name, &lowered);
     let decorated_matches = windows.iter().filter(|(_, name)| decorated(name));
     let longest = decorated_matches
         .clone()
@@ -1105,6 +1099,44 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
     let mut longest_matches = decorated_matches.filter(|(_, name)| name.len() == longest);
     let (index, _) = longest_matches.next()?;
     longest_matches.next().is_none().then_some(*index)
+}
+
+fn window_name_matches_decorated_title(name: &str, lowered_title: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    !name.is_empty()
+        && lowered_title.strip_prefix(&name).is_some_and(|rest| {
+            rest.starts_with(" (") || rest.starts_with(" - ") || rest.starts_with(" \u{2014} ")
+        })
+}
+
+fn window_name_matches_title(name: &str, title: &str) -> bool {
+    let name = name.trim();
+    let title = title.trim();
+    if name.is_empty() || title.is_empty() {
+        return false;
+    }
+    let lowered_name = name.to_lowercase();
+    let lowered_title = title.to_lowercase();
+    name == title
+        || lowered_name == lowered_title
+        || lowered_name.contains(&lowered_title)
+        || window_name_matches_decorated_title(name, &lowered_title)
+}
+
+/// Whether an AT-SPI element's enclosing top-level window matches a requested
+/// compositor window title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ElementWindowMatch {
+    /// The element belongs to the unique AT-SPI window matching the target title.
+    Matches,
+    /// The element belongs to a different AT-SPI window than the target.
+    Mismatch {
+        element_window: Option<String>,
+        target_window: String,
+    },
+    /// Window ownership could not be established (no enclosing window, duplicate
+    /// titles, or no matching AT-SPI window).
+    Unverified,
 }
 
 /// Compact description of the AT-SPI element that currently holds keyboard
@@ -2868,6 +2900,144 @@ pub(crate) async fn object_ref_owner_pid(object_ref_id: &str) -> Result<Option<u
     let conn = connect().await?;
     let dbus = DBusProxy::new(conn.connection()).await.ok();
     Ok(object_ref_pid(dbus.as_ref(), &object_ref).await)
+}
+
+/// Verify whether an AT-SPI object ref belongs to the application window whose
+/// title matches `target_title`. Walks up `parent()` to the outermost AT-SPI
+/// window ancestor and checks it against sibling windows of the application
+/// root so duplicate titles fail closed as `Unverified`.
+pub(crate) async fn verify_object_ref_window(
+    object_ref_id: &str,
+    target_title: &str,
+) -> ElementWindowMatch {
+    let target_title = target_title.trim();
+    if target_title.is_empty() {
+        return ElementWindowMatch::Unverified;
+    }
+    let Ok(object_ref) = object_ref_from_id(object_ref_id) else {
+        return ElementWindowMatch::Unverified;
+    };
+    let Ok(conn) = connect().await else {
+        return ElementWindowMatch::Unverified;
+    };
+    timeout(ACTION_QUERY_TIMEOUT, async {
+        let mut current = object_ref.clone();
+        let mut enclosing_window: Option<(ObjectRefOwned, Option<String>)> = None;
+        let mut app_root: Option<ObjectRefOwned> = None;
+        for _ in 0..128 {
+            let Ok(proxy) = open_accessible(&conn, &current).await else {
+                break;
+            };
+            let role = role_name(&proxy).await;
+            if role == "application" {
+                app_root = Some(current);
+                break;
+            }
+            if is_window_role(&role) {
+                let name = optional_string(proxy.name().await.ok());
+                enclosing_window = Some((current.clone(), name));
+            }
+            match proxy.parent().await {
+                Ok(parent) if !parent.is_null() && parent != current => {
+                    current = parent;
+                }
+                _ => break,
+            }
+        }
+        let Some((elem_window_ref, elem_window_name)) = enclosing_window else {
+            return ElementWindowMatch::Unverified;
+        };
+
+        let mut app_roots = Vec::new();
+        if let Some(root) = app_root {
+            app_roots.push(root);
+        } else {
+            if let Ok(proxy) = open_accessible(&conn, &elem_window_ref).await {
+                if let Ok(root) = proxy.get_application().await {
+                    if !root.is_null() {
+                        app_roots.push(root);
+                    }
+                }
+            }
+            if app_roots.is_empty() {
+                let dbus = DBusProxy::new(conn.connection()).await.ok();
+                if let Some(pid) = object_ref_pid(dbus.as_ref(), &elem_window_ref).await {
+                    let mut remaining_registry = MAX_DISCOVERY_ROOTS;
+                    if let Ok(roots) =
+                        registry_children(&conn, MAX_DISCOVERY_ROOTS, &mut remaining_registry).await
+                    {
+                        let mut remaining_filter = MAX_DISCOVERY_CHILD_READS;
+                        let selected = select_roots(
+                            &conn,
+                            roots,
+                            None,
+                            Some(pid),
+                            None,
+                            &mut remaining_filter,
+                        )
+                        .await;
+                        if selected.pid == Some(pid) {
+                            app_roots = selected.roots;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut windows = Vec::new();
+        let mut labels = Vec::new();
+        let mut remaining_children = MAX_DISCOVERY_CHILD_READS;
+        for root in &app_roots {
+            let Ok(root_proxy) = open_accessible(&conn, root).await else {
+                continue;
+            };
+            let Ok(batch) =
+                children_up_to(&root_proxy, MAX_DISCOVERY_ROOTS, &mut remaining_children).await
+            else {
+                continue;
+            };
+            for child in batch.items {
+                let Ok(proxy) = open_accessible(&conn, &child).await else {
+                    continue;
+                };
+                let role = role_name(&proxy).await;
+                if !is_window_role(&role) {
+                    continue;
+                }
+                let name = optional_string(proxy.name().await.ok());
+                labels.push((role, name));
+                windows.push(child);
+            }
+        }
+
+        if windows.len() >= 2 {
+            match matching_window(&labels, target_title) {
+                Some(matched) if windows[matched] == elem_window_ref => ElementWindowMatch::Matches,
+                Some(_) => ElementWindowMatch::Mismatch {
+                    element_window: elem_window_name,
+                    target_window: target_title.to_string(),
+                },
+                None => ElementWindowMatch::Unverified,
+            }
+        } else if elem_window_name
+            .as_deref()
+            .is_some_and(|name| window_name_matches_title(name, target_title))
+        {
+            ElementWindowMatch::Matches
+        } else if elem_window_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            ElementWindowMatch::Mismatch {
+                element_window: elem_window_name,
+                target_window: target_title.to_string(),
+            }
+        } else {
+            ElementWindowMatch::Unverified
+        }
+    })
+    .await
+    .unwrap_or(ElementWindowMatch::Unverified)
 }
 
 pub(crate) async fn current_frame_title(id: &str) -> Result<Option<String>> {

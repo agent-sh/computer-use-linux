@@ -2,8 +2,9 @@ use crate::atspi_tree::{
     accessibility_chrome_context, focused_element_summary_in_app, list_accessible_apps,
     object_ref_application_pid, object_ref_owner_pid, object_ref_scrolled_view_extents,
     object_ref_window_extents, perform_action as invoke_accessibility_action, perform_named_action,
-    probe_focused_element, set_element_value, snapshot_accessibility_tree, AccessibilityAction,
-    AccessibilityNode, AccessibleAppSummary, AppLookup, Bounds, EditableTextSetOutcome, FocusProbe,
+    probe_focused_element, set_element_value, snapshot_accessibility_tree,
+    verify_object_ref_window, AccessibilityAction, AccessibilityNode, AccessibleAppSummary,
+    AppLookup, Bounds, EditableTextSetOutcome, ElementWindowMatch, FocusProbe,
     FocusedElementSummary, FocusedTextInsert, TreeLimits, ValueSetInvocation,
 };
 use crate::diagnostics::{
@@ -120,6 +121,10 @@ struct CachedAccessibilitySnapshot {
 struct ElementOwnerTarget {
     pid: Option<u32>,
     window: Option<(u64, String)>,
+    window_title: Option<String>,
+    /// True when the window listing shows another window with the same pid, or
+    /// when the target window has no pid so pid equality cannot separate windows.
+    shared_process_windows: bool,
     /// The target names exactly this window: a `window_id`, or an app_id,
     /// wm_class or title that matches one window. An `app_id` shared by
     /// several windows resolves to the first, which the caller did not name.
@@ -137,9 +142,12 @@ impl ElementOwnerTarget {
     /// A resolved window target. The window's own pid wins over `pid`, the
     /// one the caller passed.
     fn window(window: &WindowInfo, pid: Option<u32>, exact_window: bool) -> Self {
+        let resolved_pid = window.pid.or(pid);
         Self {
-            pid: window.pid.or(pid),
+            pid: resolved_pid,
             window: Some((window.window_id, window.backend.clone())),
+            window_title: window.title.clone(),
+            shared_process_windows: resolved_pid.is_none(),
             exact_window,
         }
     }
@@ -10507,8 +10515,9 @@ impl ComputerUseLinux {
 
     /// The target check perform_action and set_value run before resolving
     /// their element. An element_identifier names the object itself, not a
-    /// cached snapshot node, so it is checked only against a known target pid,
-    /// by the pid that owns it on the accessibility bus.
+    /// cached snapshot node; it is checked against any known target pid and,
+    /// when an exact window target is supplied, must be verifiably associated
+    /// with that window.
     async fn check_element_action_target(
         &self,
         target: &ElementActionTarget,
@@ -10521,17 +10530,117 @@ impl ComputerUseLinux {
             .element_action_owner(target.window_target().as_ref())
             .await?;
         if let Some(element_identifier) = trimmed_nonempty(element_identifier) {
-            let Some(target_pid) = owner.pid else {
-                return Ok(());
-            };
-            let owner_pid = object_ref_owner_pid(element_identifier)
-                .await
-                .ok()
-                .flatten();
-            return check_identifier_owner(owner_pid, Some(target_pid));
+            return self
+                .check_identifier_target(element_identifier, &owner)
+                .await;
         }
         self.check_cached_element_target(element_index, selector, purpose, &owner)
             .await
+    }
+
+    async fn check_identifier_target(
+        &self,
+        element_identifier: &str,
+        owner: &ElementOwnerTarget,
+    ) -> std::result::Result<(), String> {
+        let owner_pid = if owner.pid.is_some() {
+            let pid = object_ref_owner_pid(element_identifier)
+                .await
+                .ok()
+                .flatten();
+            check_identifier_owner(pid, owner.pid)?;
+            pid
+        } else {
+            None
+        };
+
+        let Some((target_window, target_backend)) = owner
+            .window
+            .as_ref()
+            .filter(|_| owner.exact_window || owner.pid.is_none())
+        else {
+            return Ok(());
+        };
+
+        if let Some(target_title) = trimmed_nonempty(owner.window_title.as_deref()) {
+            match verify_object_ref_window(element_identifier, target_title).await {
+                ElementWindowMatch::Matches => return Ok(()),
+                ElementWindowMatch::Mismatch {
+                    element_window,
+                    target_window: target_title,
+                } => {
+                    return Err(identifier_window_mismatch_message(
+                        element_window.as_deref(),
+                        *target_window,
+                        &target_title,
+                    ));
+                }
+                ElementWindowMatch::Unverified => {}
+            }
+        }
+
+        match self.cached_identifier_window_match(
+            element_identifier,
+            *target_window,
+            target_backend,
+        ) {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(snapshot_window)) => {
+                return Err(identifier_snapshot_window_mismatch_message(
+                    snapshot_window,
+                    *target_window,
+                ));
+            }
+            None => {}
+        }
+
+        if !owner.shared_process_windows && owner.pid.is_some() && owner_pid == owner.pid {
+            return Ok(());
+        }
+
+        Err(identifier_window_unverified_message(*target_window))
+    }
+
+    /// Check whether `element_identifier` appears inside the latest narrowed
+    /// snapshot under its scoped window frame. Returns `Some(Ok(()))` if it
+    /// matches `target_window`, `Some(Err(other_window_id))` if it belongs to
+    /// another narrowed window of the same backend, or `None` if unestablished.
+    fn cached_identifier_window_match(
+        &self,
+        element_identifier: &str,
+        target_window: u64,
+        target_backend: &str,
+    ) -> Option<std::result::Result<(), u64>> {
+        let snapshot = self.last_snapshot.lock().ok()?;
+        let scope = snapshot.window_scope.as_deref()?;
+        let (snapshot_window, snapshot_backend) =
+            snapshot.window_id.zip(snapshot.window_backend.as_deref())?;
+        if snapshot_backend != target_backend {
+            return None;
+        }
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.object_ref == element_identifier)?;
+        let mut ancestor = node;
+        for _ in 0..snapshot.nodes.len() {
+            if crate::atspi_tree::is_window_role(&ancestor.role) {
+                if ancestor.name.as_deref() == Some(scope) {
+                    return if snapshot_window == target_window {
+                        Some(Ok(()))
+                    } else {
+                        Some(Err(snapshot_window))
+                    };
+                }
+                return None;
+            }
+            let parent_index = ancestor.parent_index?;
+            ancestor = snapshot
+                .nodes
+                .iter()
+                .find(|candidate| candidate.index == parent_index)?;
+        }
+        None
     }
 
     fn resolve_object_ref(
@@ -14802,6 +14911,33 @@ fn identifier_target_mismatch_message(owner_pid: u32, target_pid: u32) -> String
     )
 }
 
+fn identifier_window_mismatch_message(
+    element_window: Option<&str>,
+    target_window: u64,
+    target_title: &str,
+) -> String {
+    match element_window {
+        Some(window_name) => format!(
+            "Did not act because element_identifier belongs to window {window_name:?}, not target window_id {target_window} ({target_title:?}). Call get_app_state for the target window and use an element_identifier from that result, or drop the window target."
+        ),
+        None => format!(
+            "Did not act because element_identifier belongs to another window of the same app, not target window_id {target_window} ({target_title:?}). Call get_app_state for the target window and use an element_identifier from that result, or drop the window target."
+        ),
+    }
+}
+
+fn identifier_snapshot_window_mismatch_message(snapshot_window: u64, target_window: u64) -> String {
+    format!(
+        "Did not act because element_identifier comes from window_id {snapshot_window}, not target window_id {target_window}. Call get_app_state for the target window and use an element_identifier from that result, or drop the window target."
+    )
+}
+
+fn identifier_window_unverified_message(target_window: u64) -> String {
+    format!(
+        "Did not act because element_identifier could not be tied to target window_id {target_window}. Call get_app_state for that window and use an element_index or element_identifier from that result, or drop the window target."
+    )
+}
+
 /// Refuse an element_identifier whose bus owner is known and is not the
 /// target pid. An unknown owner or target proceeds: the identifier names the
 /// object itself.
@@ -14832,8 +14968,18 @@ fn element_action_owner_from(
     windows
         .and_then(|windows| {
             let exact = names_one_window(&windows, target);
-            resolve_window_target(&windows, target)
-                .map(|window| ElementOwnerTarget::window(window, target.pid, exact))
+            resolve_window_target(&windows, target).map(|window| {
+                let mut owner = ElementOwnerTarget::window(window, target.pid, exact);
+                if let Some(pid) = owner.pid {
+                    owner.shared_process_windows = windows
+                        .iter()
+                        .filter(|other| other.pid == Some(pid))
+                        .take(2)
+                        .count()
+                        > 1;
+                }
+                owner
+            })
         })
         .map_err(|error| {
             let error = format!("{error:#}");
@@ -14869,14 +15015,19 @@ fn focus_owner_target(
     window_id: Option<u64>,
 ) -> ElementOwnerTarget {
     match focus {
-        Some(focus) => ElementOwnerTarget {
-            pid: focus_target_pid(Some(focus)).or(pid),
-            window: Some((
-                focus.requested_window.window_id,
-                focus.requested_window.backend.clone(),
-            )),
-            exact_window: window_id.is_some(),
-        },
+        Some(focus) => {
+            let resolved_pid = focus_target_pid(Some(focus)).or(pid);
+            ElementOwnerTarget {
+                pid: resolved_pid,
+                window: Some((
+                    focus.requested_window.window_id,
+                    focus.requested_window.backend.clone(),
+                )),
+                window_title: focus.requested_window.title.clone(),
+                shared_process_windows: resolved_pid.is_none(),
+                exact_window: window_id.is_some(),
+            }
+        }
         None => ElementOwnerTarget::pid(pid),
     }
 }
@@ -24744,10 +24895,11 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
         assert_eq!(bound.owner.pid, Some(target_pid));
         assert_eq!(bound.owner.window_id, Some(8));
 
-        // A raw identifier may pass the pidless target check without an
-        // observed window; sharing the process is not proof of that window.
+        // An uncached raw identifier cannot be tied to an exact pidless window
+        // target, so check_element_action_target fails closed and observation
+        // binding does not claim that window.
         let uncached_ref = format!("{}{ROOT_PATH}", roots.split(',').next().unwrap());
-        server
+        assert!(server
             .check_element_action_target(
                 &requested,
                 None,
@@ -24756,7 +24908,7 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
                 ElementResolvePurpose::Action,
             )
             .await
-            .unwrap();
+            .is_err());
         let bound = server
             .element_observation_target(&requested, &uncached_ref, None)
             .await
@@ -24954,6 +25106,141 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
         assert_eq!(
             server.snapshot_window(),
             Some((1, registry::X11_BACKEND.to_string()))
+        );
+
+        // Regression: a raw element_identifier from Window 1
+        // must be refused when perform_action or set_value explicitly targets
+        // Window 3 of the same process, even though both windows share a PID.
+        struct FixtureNestedAccessible {
+            name: String,
+            role: &'static str,
+            parent: (String, OwnedObjectPath),
+            application: (String, OwnedObjectPath),
+        }
+
+        #[zbus::interface(name = "org.a11y.atspi.Accessible")]
+        impl FixtureNestedAccessible {
+            #[zbus(property)]
+            fn child_count(&self) -> i32 {
+                0
+            }
+
+            #[zbus(property)]
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            #[zbus(property)]
+            fn parent(&self) -> (String, OwnedObjectPath) {
+                self.parent.clone()
+            }
+
+            fn get_role(&self) -> atspi::Role {
+                atspi::Role::Button
+            }
+
+            fn get_role_name(&self) -> &str {
+                self.role
+            }
+
+            fn get_application(&self) -> ((String, OwnedObjectPath),) {
+                (self.application.clone(),)
+            }
+
+            fn get_interfaces(&self) -> Vec<&str> {
+                vec!["org.a11y.atspi.Accessible", "org.a11y.atspi.Action"]
+            }
+        }
+
+        let button_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_for_action = Arc::clone(&button_hits);
+        other
+            .object_server()
+            .at(
+                "/window_1_btn",
+                FixtureNestedAccessible {
+                    name: "Window 1 Button".to_string(),
+                    role: "push button",
+                    parent: (name.clone(), "/window_1".try_into().unwrap()),
+                    application: (name.clone(), ROOT_PATH.try_into().unwrap()),
+                },
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .at(
+                "/window_1_btn",
+                FixtureAction(Box::new(move || {
+                    hits_for_action.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })),
+            )
+            .await
+            .unwrap();
+
+        std::fs::write(&windows_path, format!("action {}", std::process::id())).unwrap();
+        let btn_ref = format!("{name}/window_1_btn");
+
+        // Positive control: targeting Window 1 succeeds and invokes the action.
+        let ok_params: ActionParams = serde_json::from_value(serde_json::json!({
+            "element_identifier": btn_ref,
+            "window_id": 1,
+        }))
+        .unwrap();
+        let ok_result = server
+            .perform_action(Parameters(ok_params))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(ok_result["ok"], true, "{ok_result}");
+        assert_eq!(button_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Cross-window perform_action targeting Window 3 by window_id must be refused.
+        let bad_action: ActionParams = serde_json::from_value(serde_json::json!({
+            "element_identifier": btn_ref,
+            "window_id": 3,
+        }))
+        .unwrap();
+        let bad_action_result = server
+            .perform_action(Parameters(bad_action))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            bad_action_result["ok"], false,
+            "perform_action must refuse element_identifier from Window 1 when targeting Window 3: {bad_action_result}"
+        );
+        assert_eq!(
+            button_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "refused cross-window perform_action must not invoke Window 1's button"
+        );
+
+        // Cross-window set_value targeting Window 3 by window_id must be refused before AT-SPI write.
+        let bad_set: SetValueParams = serde_json::from_value(serde_json::json!({
+            "element_identifier": btn_ref,
+            "window_id": 3,
+            "value": "dummy-mismatch",
+        }))
+        .unwrap();
+        let bad_set_result = server
+            .set_value(Parameters(bad_set))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            bad_set_result["ok"], false,
+            "set_value must refuse element_identifier from Window 1 when targeting Window 3: {bad_set_result}"
+        );
+        assert!(
+            bad_set_result["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Window 1"),
+            "set_value refusal should name the mismatched window: {bad_set_result}"
         );
     }
 }
