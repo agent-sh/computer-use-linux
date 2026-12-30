@@ -317,6 +317,18 @@ class BackgroundModeTests(unittest.TestCase):
         self.assertFalse(self.portal_log.exists(), 'the portal captured the desktop')
         self.assertEqual(self.focus_dispatches(), [])
 
+    def test_screenshot_after_captures_hidden_group_tab_directly(self):
+        proc = self.server()
+        target = dict(client(TARGET, 1, False), visible=False, hidden=True)
+        (self.root/"clients.json").write_text(json.dumps([target, client(FOCUSED, 1, True)]))
+        result, text = self.call(proc, "press_key", dict(
+            key="Return", window_id=TARGET, screenshot_after="window"))
+        state = result.get("structuredContent") or {}
+        self.assertTrue(state.get("ok"), text)
+        self.assertIn("hyprland-grim-toplevel", (state.get("screenshot") or {}).get("source", ""), state)
+        self.assertFalse(self.portal_log.exists())
+        self.assertEqual(self.focus_dispatches(), [])
+
     def test_screenshot_after_captures_the_unfocused_target(self):
         proc = self.server()
         for tool, arguments in (('press_key', dict(key='Return')), ('type_text', dict(text='a'))):

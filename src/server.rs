@@ -7957,9 +7957,6 @@ impl ComputerUseLinux {
                 anyhow::anyhow!("no focused window is available for screenshot_after=\"window\"")
             })?
         };
-        if window.hidden {
-            anyhow::bail!("the target window is hidden or minimized");
-        }
         Ok(window)
     }
 
@@ -8078,6 +8075,12 @@ impl ComputerUseLinux {
                             .resolve_post_action_window(target, fallback_window)
                             .await
                             .context("targeted post-action screenshot failed")?;
+                        // A hidden group tab can only be captured directly by stable ID.
+                        if window.hidden
+                            && (noted.is_none() || window.backend != registry::HYPRLAND_BACKEND)
+                        {
+                            anyhow::bail!("the target window is hidden or minimized");
+                        }
                         if noted.is_none() {
                             ensure_post_action_crop_shows_target(raised, target, &window)?;
                         }
@@ -8110,6 +8113,9 @@ impl ComputerUseLinux {
                         Some(capture) => {
                             let (raw, note) = capture.context("post-action screenshot failed")?;
                             (raw, true, note)
+                        }
+                        None if noted.is_some() => {
+                            anyhow::bail!("Hyprland direct capture unavailable")
                         }
                         None => {
                             let raw = capture_screenshot_raw()
