@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GNOME keyboard switching no longer refuses desktops with more than 19 listed windows. Large lists use one backward step at a time, with the same half-second deadline for each Alt hold.
 - In Hyprland background mode, a screenshot of a window on a hidden workspace no longer claims to be current when no capture of it changed. Some apps, such as kitty, draw nothing there, so the picture can be older than the last change. The message and `source` now say so.
 
 ## [0.7.80] - 2026-12-30

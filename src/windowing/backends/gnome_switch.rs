@@ -1,7 +1,9 @@
 //! Opt-in, foreground GNOME activation. Only a keyboard portal session may
 //! drive the switcher. Never use these observations to infer pointer geometry.
 use super::gnome_atspi::{self, Listing};
-use crate::remote_desktop::{switch_chord, InputOperationGuard, PortalKeyboardSession};
+use crate::remote_desktop::{
+    switch_chord, InputOperationGuard, PortalKeyboardSession, SwitchChord,
+};
 use crate::windowing::{WindowFocusResult, WindowInfo, GNOME_ATSPI_BACKEND};
 use anyhow::{bail, ensure, Context, Result};
 use std::time::Duration;
@@ -10,7 +12,7 @@ use zbus::{Connection, Proxy};
 
 // At most 18 taps per chord: 35 ms to open the switcher, then 17
 // repeats at 20 ms. Reserve 125 ms of the Alt hold for portal round trips.
-const MAX_TAPS: usize = 18;
+const MAX_FORWARD_TAPS: usize = 18;
 const ALT_LIMIT: Duration = Duration::from_millis(500);
 
 pub(crate) fn enabled() -> bool {
@@ -84,6 +86,29 @@ async fn bound(action: &str, key: &str) -> Result<bool> {
         .any(|s| s.eq_ignore_ascii_case(key)))
 }
 
+fn plan(attempt: usize, large_list: bool, backward: bool) -> Result<SwitchChord> {
+    if large_list && attempt > 1 && backward {
+        return Ok(SwitchChord::Backward);
+    }
+    ensure!(
+        attempt <= MAX_FORWARD_TAPS,
+        "GNOME needs a matching backward switcher shortcut to continue safely"
+    );
+    Ok(SwitchChord::Forward(attempt))
+}
+
+async fn backward_bound(windows: bool, group: bool) -> Result<bool> {
+    let (action, key) = if group {
+        ("switch-group-backward", "Above_Tab")
+    } else if windows {
+        ("switch-windows-backward", "Tab")
+    } else {
+        ("switch-applications-backward", "Tab")
+    };
+    Ok(bound(action, &format!("<Shift><Alt>{key}")).await?
+        || bound(action, &format!("<Alt><Shift>{key}")).await?)
+}
+
 async fn switch(
     target: &WindowInfo,
     session: &PortalKeyboardSession,
@@ -93,10 +118,6 @@ async fn switch(
     let bus = Connection::session().await?;
     let mut list = gnome_atspi::list_windows().await?;
     let mut current = active(&list, target)?;
-    ensure!(
-        list.windows.len() <= MAX_TAPS + 1,
-        "GNOME switching supports at most 19 listed windows to limit how long Alt is held"
-    );
     // A stale Active bit can survive loss of focus. Before typing, require
     // the target to change from inactive to active in this operation.
     let cycle = require_transition && same(&current, target);
@@ -117,8 +138,10 @@ async fn switch(
             "org.gnome.Mutter.IdleMonitor",
         )
         .await?;
-        // Opening a new switcher always starts at the second MRU entry.
-        // Advance one more position per attempt instead of toggling two apps.
+        // A forward selection moves the chosen entry to the front. A
+        // backward selection moves the tail to the front, so repeated
+        // single backward steps visit the rest without a long Alt hold.
+        let large_list = list.windows.len() > MAX_FORWARD_TAPS + 1;
         let mut tabs = 0;
         let mut group_steps = 0;
         for step in 1..list.windows.len() + usize::from(cycle) {
@@ -136,6 +159,8 @@ async fn switch(
                 tabs += 1;
                 tabs
             };
+            let backward = large_list && count > 1 && backward_bound(windows, within_app).await?;
+            let chord = plan(count, large_list, backward)?;
             check_shell(&bus).await?;
             // Require a quiet half second before starting. Never wait for a
             // person to finish typing and then resume a pending switch.
@@ -152,7 +177,7 @@ async fn switch(
             // Bound how long Alt can be held, including a stalled portal.
             timeout(
                 ALT_LIMIT,
-                switch_chord(session, within_app, count, guard.clone()),
+                switch_chord(session, within_app, chord, guard.clone()),
             )
             .await
             .context("GNOME switcher chord timed out")??;
@@ -186,10 +211,8 @@ pub(crate) async fn activate(
     guard: InputOperationGuard,
     require_transition: bool,
 ) -> Result<WindowFocusResult> {
-    // Allow one full chord (500 ms), settling and idle time (520 ms),
-    // and two AT-SPI observations per step, plus startup and final checks.
-    let step = ALT_LIMIT + Duration::from_millis(520) + 2 * Duration::from_millis(1500);
-    let budget = Duration::from_secs(5) + step * (MAX_TAPS + 1) as u32;
+    // Keep the original overall deadline independent of the window count.
+    let budget = Duration::from_millis(81_380);
     let current = timeout(budget, switch(&target, session, guard, require_transition))
         .await
         .context("GNOME switching timed out")??;
@@ -203,4 +226,31 @@ pub(crate) async fn activate(
         note: "GNOME AT-SPI reported the requested window active twice after portal consent."
             .into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_switcher_visits_every_entry_without_extending_a_chord() {
+        for size in [20, 24, 50] {
+            let mut mru: Vec<_> = (0..size).collect();
+            let mut seen = vec![mru[0]];
+            for attempt in 1..size {
+                let index = match plan(attempt, true, true).unwrap() {
+                    SwitchChord::Forward(1) => 1,
+                    SwitchChord::Backward => size - 1,
+                    other => panic!("unexpected chord {other:?}"),
+                };
+                let selected = mru.remove(index);
+                mru.insert(0, selected);
+                seen.push(selected);
+            }
+            seen.sort_unstable();
+            assert_eq!(seen, (0..size).collect::<Vec<_>>());
+        }
+        assert!(plan(MAX_FORWARD_TAPS + 1, true, false).is_err());
+        assert_eq!(plan(2, false, true).unwrap(), SwitchChord::Forward(2));
+    }
 }

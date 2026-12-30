@@ -1193,10 +1193,16 @@ pub(crate) async fn press_key_chord(
     press_repeated_chord(session, modifiers, key, 1, operation_guard).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchChord {
+    Forward(usize),
+    Backward,
+}
+
 pub(crate) async fn switch_chord(
     session: &PortalKeyboardSession,
     group: bool,
-    count: usize,
+    chord: SwitchChord,
     guard: InputOperationGuard,
 ) -> Result<()> {
     // GNOME binds Above_Tab to the physical key above Tab, independent of layout.
@@ -1205,7 +1211,16 @@ pub(crate) async fn switch_chord(
     } else {
         PortalKey::Keysym(0xff09)
     };
-    press_repeated_chord(session, &[PortalKey::Keysym(0xffe9)], key, count, guard).await
+    let alt = PortalKey::Keysym(xkeysym::key::Alt_L as i32);
+    match chord {
+        SwitchChord::Backward => {
+            let shift = PortalKey::Keysym(xkeysym::key::Shift_L as i32);
+            press_repeated_chord(session, &[alt, shift], key, 1, guard).await
+        }
+        SwitchChord::Forward(count) => {
+            press_repeated_chord(session, &[alt], key, count, guard).await
+        }
+    }
 }
 
 async fn press_repeated_chord(
