@@ -87,7 +87,7 @@ The crate was extracted from [`codex-desktop-linux`](https://github.com/avifenes
 | | `focused_window` | The window currently holding keyboard focus. |
 | | `list_apps` | Running desktop applications visible to the AT-SPI registry. |
 | **Input** | `click` | Click by `element_index`, semantic selector (`role`/`name`/`text`/`states`), or desktop/window-relative coordinates (`left`/`right`/`middle`, `click_count`). |
-| | `drag` | Desktop coordinate drag from `(start_x, start_y)` to `(end_x, end_y)`. |
+| | `drag` | Desktop coordinate drag from `(start_x, start_y)` to `(end_x, end_y)`. A window target is focused first. |
 | | `scroll` | Page-based vertical/horizontal scroll on an element, window, or pixel coordinate. |
 | | `press_key` | Single keys or chords (`Ctrl+L`, `Alt+F4`, `Return`), optionally focusing a target window or terminal first, or with `delivery: "background"` to an element, browser tab or terminal without moving keyboard focus. |
 | | `type_text` | Literal text entry, optionally targeted at a window or terminal (`tty`, `terminal_pid`, `terminal_command`, `terminal_cwd`), or with `delivery: "background"` to an element, browser tab or terminal without moving keyboard focus. |

@@ -8,8 +8,8 @@ export interface GeneratedMcpToolDefinition {
 }
 
 export const GENERATED_SERVER_VERSION = "0.7.79";
-export const GENERATED_TOOL_CATALOG_HASH = "f3b15c762a52f66fc3bb15a5f669c76a29e7205caf571c6e3e765d9e2c243c7b";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "5eab7f7cb8a31e166388d5ec1e9fc04c52454a60ea34745e1b86c101d27c37b7";
+export const GENERATED_TOOL_CATALOG_HASH = "35de9a9c24a3e3842a4fe377fda6c33634089e62b71934a9e75e3731eb2439fb";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "46c68adc9d3b4b43b3794d00e0996b741f381d0b1df22def519e81c28ab1e151";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -579,7 +579,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates; a window target matters only with delivery=\"background\", which on GNOME and KDE Plasma Wayland drags with a virtual pen inside that window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+    "description": "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. delivery=\"background\" on GNOME and KDE Plasma Wayland drags with a virtual pen inside the target window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
       "$defs": {
         "KeyboardDelivery": {
@@ -781,7 +781,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
-          "description": "Window id from a recent list_windows: the window a background drag\nruns in. The first target field set decides, in this order:\nwindow_id, pid, app_id, wm_class, window_title. A drag with\n\"focus\" delivery ignores the target.",
+          "description": "Window id from a recent list_windows: the window to raise and focus\nbefore the drag, or the one a background drag runs in. The first\ntarget field set decides, in this order: window_id, pid, app_id,\nwm_class, window_title.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": [

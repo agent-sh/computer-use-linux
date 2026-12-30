@@ -3567,7 +3567,7 @@ impl ComputerUseLinux {
     #[tool(
         name = "drag",
         output_schema = rmcp::handler::server::tool::schema_for_output::<ActionToolOutput>(),
-        description = "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates; a window target matters only with delivery=\"background\", which on GNOME and KDE Plasma Wayland drags with a virtual pen inside that window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+        description = "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. delivery=\"background\" on GNOME and KDE Plasma Wayland drags with a virtual pen inside the target window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3588,7 +3588,7 @@ impl ComputerUseLinux {
                 .finish_action_output(
                     output,
                     &capture,
-                    None,
+                    target.as_ref(),
                     TargetRaised::Yes,
                     PostActionScope::default(),
                 )
@@ -3632,12 +3632,12 @@ impl ComputerUseLinux {
                 }
             }
         };
-        // Neither the pen nor a focused drag raises the target.
+        let raised = background_target_raised(background, report.as_ref());
         self.finish_background_output(
             output,
             &capture,
             target.as_ref(),
-            TargetRaised::No,
+            raised,
             PostActionScope::default(),
             report,
         )
@@ -3647,6 +3647,21 @@ impl ComputerUseLinux {
     async fn dispatch_drag(&self, params: DragParams) -> Json<ActionOutput> {
         let received = Some(serde_json::json!(params));
         let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        // Raise the target window first, as click and scroll do, and send
+        // nothing when its focus can't be verified.
+        let mut window_target = params.window_target();
+        let mut input_focus = None;
+        if let Some(target) = window_target.as_ref() {
+            let focus = match self.focus_target_for_input(target).await {
+                Ok(focus) => focus,
+                Err(message) => return Json(action_result("drag", Err(message), received)),
+            };
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if let Some(focus) = focus.as_ref() {
+                window_target = Some(portal_focus_target(target, &focus.requested_window));
+            }
+            input_focus = focus;
+        }
         let space = self.indicator_space();
         self.indicator
             .pointer("drag", (params.start_x, params.start_y), space)
@@ -3663,7 +3678,7 @@ impl ComputerUseLinux {
                     from: (params.start_x, params.start_y),
                     to: (params.end_x, params.end_y),
                 },
-                None,
+                input_focus.as_ref(),
                 received.clone(),
                 Arc::clone(&input_guard),
             )
@@ -3677,6 +3692,9 @@ impl ComputerUseLinux {
         let end = (params.end_x, params.end_y);
 
         if self.should_prefer_xdotool_pointer() {
+            if let Err(message) = recheck_focus(input_focus.as_ref()).await {
+                return Json(action_result("drag", Err(message), received));
+            }
             let (input_guard, result) = run_cancellation_safe_input(input_guard, async move {
                 run_xdotool_drag(Path::new("xdotool"), start, end).await
             })
@@ -3707,6 +3725,9 @@ impl ComputerUseLinux {
             }
         };
         if abs_pointer_ready {
+            if let Err(message) = recheck_focus(input_focus.as_ref()).await {
+                return Json(action_result("drag", Err(message), received));
+            }
             let pointer = Arc::clone(&self.abs_pointer);
             let (input_guard, result) = run_cancellation_safe_input(input_guard, async move {
                 run_abs_pointer(pointer, move |pointer| {
@@ -3757,6 +3778,9 @@ impl ComputerUseLinux {
                     portal_notes,
                 ));
             };
+            if let Err(message) = recheck_focus(input_focus.as_ref()).await {
+                return Json(action_result("drag", Err(message), received));
+            }
             match portal_drag(
                 &session,
                 start_x,
@@ -3791,6 +3815,15 @@ impl ComputerUseLinux {
             let _ = self.capture_space_rect().await;
             match self.ensure_portal_pointer_session().await {
                 Ok(Some(session)) => {
+                    // The portal dialog can take the focus.
+                    if let Some(target) = window_target.as_ref() {
+                        input_focus = match self.focus_target_for_input(target).await {
+                            Ok(focus) => focus,
+                            Err(message) => {
+                                return Json(action_result("drag", Err(message), received));
+                            }
+                        };
+                    }
                     let portal_notes = self
                         .drag_off_screen_notes(start, end, PointerRoute::Portal)
                         .await;
@@ -3811,6 +3844,9 @@ impl ComputerUseLinux {
                             portal_notes,
                         ));
                     };
+                    if let Err(message) = recheck_focus(input_focus.as_ref()).await {
+                        return Json(action_result("drag", Err(message), received));
+                    }
                     match portal_drag(
                         &session,
                         start_x,
@@ -3849,6 +3885,9 @@ impl ComputerUseLinux {
         }
         if self.is_wayland_session() {
             return Json(unsafe_pointer_fallback("drag", received));
+        }
+        if let Err(message) = recheck_focus(input_focus.as_ref()).await {
+            return Json(action_result("drag", Err(message), received));
         }
         let (input_guard, result) = run_cancellation_safe_input(input_guard, async move {
             run_ydotool_drag(start.0, start.1, end.0, end.1).await
@@ -7052,10 +7091,10 @@ struct DragParams {
     end_x: i32,
     /// End y in raw screenshot capture pixels.
     end_y: i32,
-    /// Window id from a recent list_windows: the window a background drag
-    /// runs in. The first target field set decides, in this order:
-    /// window_id, pid, app_id, wm_class, window_title. A drag with
-    /// "focus" delivery ignores the target.
+    /// Window id from a recent list_windows: the window to raise and focus
+    /// before the drag, or the one a background drag runs in. The first
+    /// target field set decides, in this order: window_id, pid, app_id,
+    /// wm_class, window_title.
     #[serde(
         default,
         deserialize_with = "crate::windowing::types::deserialize_window_id"
@@ -17851,6 +17890,36 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
         run_drag_gap_child("uinput-drag-gap");
     }
 
+    /// A drag that names a window sends nothing when that window can't be
+    /// focused: on a normal call, and on the background call that falls back
+    /// to focused input after the notice.
+    #[test]
+    fn drag_to_a_window_that_cannot_be_focused_sends_nothing() {
+        let harness = PointerChildHarness::new("cul-drag-target");
+        let run = harness.run(
+            "server::tests::pointer_dispatch_child",
+            "drag-unfocusable-target",
+            |command| {
+                command
+                    .env("WAYLAND_DISPLAY", "")
+                    .env("XDG_SESSION_TYPE", "x11");
+            },
+        );
+        assert!(!run.captured);
+        // Only the drag without a target.
+        assert_eq!(
+            run.commands.matches("xdotool mousedown 1").count(),
+            1,
+            "{}",
+            run.commands
+        );
+        assert!(
+            run.commands.starts_with("xdotool mousemove -- 5 5\n"),
+            "{}",
+            run.commands
+        );
+    }
+
     #[tokio::test]
     async fn pointer_dispatch_child() {
         let Ok(mode) = std::env::var("CUL_POINTER_TEST_MODE") else {
@@ -18218,6 +18287,43 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
                         "it goes through the remote desktop portal"
                     );
                 }
+            }
+            "drag-unfocusable-target" => {
+                let drag = |target: serde_json::Value| {
+                    let mut params = serde_json::json!({
+                        "start_x": 100, "start_y": 100, "end_x": 200, "end_y": 200,
+                    });
+                    params
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(target.as_object().unwrap().clone());
+                    let params: DragParams = serde_json::from_value(params).unwrap();
+                    async {
+                        let result = backend.drag(Parameters(params)).await.unwrap();
+                        result.structured_content.unwrap()
+                    }
+                };
+                let background = serde_json::json!({"window_id": 7, "delivery": "background"});
+                let refusal = "Did not send input because the target window could not be focused";
+
+                let normal = drag(serde_json::json!({"window_id": 7})).await;
+                assert_eq!(normal["ok"], false, "{normal}");
+                let message = normal["message"].as_str().unwrap();
+                assert!(message.starts_with(refusal), "{message}");
+
+                let notice = drag(background.clone()).await;
+                assert_eq!(notice["ok"], false, "{notice}");
+                assert_eq!(notice["background"]["retry_to_continue"], true, "{notice}");
+
+                let repeated = drag(background).await;
+                assert_eq!(repeated["ok"], false, "{repeated}");
+                assert_eq!(repeated["background"]["used"], false, "{repeated}");
+                let message = repeated["message"].as_str().unwrap();
+                assert!(message.starts_with(refusal), "{message}");
+
+                // The same route does send a drag that names no window.
+                let untargeted = drag(serde_json::json!({"start_x": 5, "start_y": 5})).await;
+                assert_eq!(untargeted["ok"], true, "{untargeted}");
             }
             "x11-drag-gap" | "ydotool-drag-gap" | "uinput-drag-gap" => {
                 use crate::abs_pointer::{tests::RecordedEvents, AbsPointer};

@@ -7,14 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- In Hyprland background mode, `screenshot_after: "window"` captures an unfocused target named by `window_id` alone with `grim -T`, as `get_app_state` and `screenshot` do. `type_text`, `press_key`, `perform_action` and `set_value` acted on the window but answered the screenshot with "needs the target window to be focused".
-- Hyprland background captures show the current content of a window under a fullscreen or maximized window, in an inactive group tab, or on a hidden named or special workspace on Hyprland 0.57. Hyprland does not repaint such a window, so `get_app_state` and `screenshot` returned a frame from before its last change. It is now captured until two frames match, like a window on any other hidden workspace. This takes at least four captures instead of three, because Chromium could still show an old frame in the third.
-
 ### Added
 
 - On GNOME Wayland without the Shell extension, `list_windows` and `focused_window` read AT-SPI instead of failing. The list has no positions, sizes or workspaces, and misses apps without accessibility support. Activating a window and targeted input still need the extension.
+
+### Fixed
+
+- `drag` with a window target raises and focuses that window first, as `click` and `scroll` do, and sends nothing when the focus can't be verified. It ignored the target, also when a background drag fell back to focused input.
+- In Hyprland background mode, `screenshot_after: "window"` captures an unfocused target named by `window_id` alone with `grim -T`, as `get_app_state` and `screenshot` do. `type_text`, `press_key`, `perform_action` and `set_value` acted on the window but answered the screenshot with "needs the target window to be focused".
+- Hyprland background captures show the current content of a window under a fullscreen or maximized window, in an inactive group tab, or on a hidden named or special workspace on Hyprland 0.57. Hyprland does not repaint such a window, so `get_app_state` and `screenshot` returned a frame from before its last change. It is now captured until two frames match, like a window on any other hidden workspace. This takes at least four captures instead of three, because Chromium could still show an old frame in the third.
 
 ## [0.7.79] - 2026-12-30
 
