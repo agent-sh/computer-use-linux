@@ -1123,6 +1123,7 @@ impl ComputerUseLinux {
                     // not grab the desktop (and raise a portal prompt) only to
                     // discard it.
                     ensure_readonly_screenshot_target_is_visible(window)?;
+                    ensure_window_can_be_cropped(window)?;
                 }
                 let raw = {
                     let _hold = self.indicator.hold_for_capture().await?;
@@ -1726,6 +1727,9 @@ impl ComputerUseLinux {
         let crop_window = (!params.full_screen.unwrap_or(false))
             .then_some(target_window.as_ref())
             .flatten();
+        if let Some(window) = crop_window {
+            ensure_window_can_be_cropped(window).context("targeted screenshot failed")?;
+        }
         let niri_direct_window = crop_window.filter(|window| niri_window_capture_applies(window));
         let niri_direct_capture = niri_direct_window.is_some();
         let window_label = target_window
@@ -7820,8 +7824,8 @@ impl ComputerUseLinux {
                 "Portal keyboard input requires verified target-window focus. No input was sent."
             );
         }
-        let window = focused_window().await?
-            .context("Portal keyboard input requires a focused window before consent; pass a window target. No input was sent.")?;
+        let (backend, window) = focused_window_with_backend().await?;
+        let window = window.with_context(|| no_focused_window_message(&backend))?;
         untargeted_portal_target(&window)
     }
 
@@ -8079,6 +8083,8 @@ impl ComputerUseLinux {
                         if noted.is_none() {
                             ensure_post_action_crop_shows_target(raised, target, &window)?;
                         }
+                        ensure_window_can_be_cropped(&window)
+                            .context("targeted post-action screenshot failed")?;
                         resolved_window = Some(window.clone());
                         Some(window)
                     }
@@ -15070,14 +15076,25 @@ fn check_identifier_owner(
 
 /// Resolve a window-style element action target against a window listing.
 ///
-/// When the window listing itself is unavailable (GNOME without the Shell
-/// extension) and the call also passed a pid, the pid still proves
-/// ownership, so the check falls back to it. Without a pid it fails closed.
+/// When the window listing itself is unavailable, or comes from AT-SPI (GNOME
+/// without the Shell extension) and cannot settle the window, a pid passed in
+/// the call still proves ownership, so the check falls back to it. Without a
+/// pid it fails closed, and so does a `window_id` that is not listed.
 fn element_action_owner_from(
     windows: Result<Vec<WindowInfo>>,
     target: &WindowTarget,
 ) -> std::result::Result<ElementOwnerTarget, String> {
-    if windows.is_err() && target.pid.is_some() {
+    let pid_decides = match &windows {
+        Err(_) => true,
+        // AT-SPI knows neither the desktop file nor the window class, so a
+        // pid it cannot narrow to one window is no sign of a wrong target.
+        Ok(windows) => {
+            target.window_id.is_none()
+                && window_backend(windows.iter()) == GNOME_ATSPI_BACKEND
+                && resolve_window_target(windows, target).is_err()
+        }
+    };
+    if pid_decides && target.pid.is_some() {
         return Ok(ElementOwnerTarget::pid(target.pid));
     }
     windows
@@ -15314,12 +15331,32 @@ where
     }
 }
 
+const ATSPI_PORTAL_KEYBOARD_REFUSAL: &str = "Portal keyboard input needs the GNOME Shell extension to know which window receives it: AT-SPI does not see the focus of every app. Run setup_window_targeting. No input was sent.";
+
+/// A window target helps only when the backend can focus one.
+fn no_focused_window_message(backend: &str) -> &'static str {
+    if backend == GNOME_ATSPI_BACKEND {
+        ATSPI_PORTAL_KEYBOARD_REFUSAL
+    } else {
+        "Portal keyboard input requires a focused window before consent; pass a window target. No input was sent."
+    }
+}
+
+/// AT-SPI gives no window positions, so a capture could only be discarded.
+fn ensure_window_can_be_cropped(window: &WindowInfo) -> Result<()> {
+    if window.backend == GNOME_ATSPI_BACKEND {
+        anyhow::bail!(
+            "AT-SPI lists window_id {} without its position, so its screenshot cannot be cropped from the desktop. Take a full-desktop screenshot, or run setup_window_targeting to install the GNOME Shell extension.",
+            window.window_id
+        );
+    }
+    Ok(())
+}
+
 /// Pins the focused window for portal keys that name no window.
 fn untargeted_portal_target(window: &WindowInfo) -> Result<WindowTarget> {
     if window.backend == GNOME_ATSPI_BACKEND {
-        anyhow::bail!(
-            "Portal keyboard input needs the GNOME Shell extension to know which window receives it: AT-SPI does not see the focus of every app. Run setup_window_targeting. No input was sent."
-        );
+        anyhow::bail!(ATSPI_PORTAL_KEYBOARD_REFUSAL);
     }
     let target = portal_focus_target(&WindowTarget::default(), window);
     if !target.has_target() {
@@ -27675,6 +27712,54 @@ mod node_target_scope_tests {
         );
         // A listing that works but does not match still fails closed.
         assert!(element_action_owner_from(Ok(vec![pidless_window(20)]), &with_pid).is_err());
+    }
+
+    #[test]
+    fn several_windows_listed_by_atspi_fall_back_to_a_passed_pid() {
+        let listed = |backend: &str| {
+            [10, 20].map(|window_id| {
+                let mut window = pidless_window(window_id);
+                window.pid = Some(7);
+                window.app_id = Some("gnome-text-editor".to_string());
+                window.backend = backend.to_string();
+                window
+            })
+        };
+        let target = |pid, window_id| WindowTarget {
+            app_id: Some("org.gnome.TextEditor".to_string()),
+            pid,
+            window_id,
+            ..Default::default()
+        };
+        let owner =
+            |backend, target| element_action_owner_from(Ok(listed(backend).into()), &target);
+        assert_eq!(
+            owner(GNOME_ATSPI_BACKEND, target(Some(7), None)),
+            Ok(ElementOwnerTarget::pid(Some(7)))
+        );
+        assert!(owner(GNOME_ATSPI_BACKEND, target(None, None)).is_err());
+        assert!(owner(GNOME_ATSPI_BACKEND, target(Some(7), Some(30))).is_err());
+        assert!(owner(GNOME_SHELL_EXTENSION_BACKEND, target(Some(7), None)).is_err());
+    }
+
+    #[test]
+    fn a_window_listed_by_atspi_is_refused_before_a_capture_it_cannot_crop() {
+        let mut window = pidless_window(20);
+        assert!(ensure_window_can_be_cropped(&window).is_ok());
+        window.backend = GNOME_ATSPI_BACKEND.to_string();
+        let error = ensure_window_can_be_cropped(&window).unwrap_err();
+        assert!(
+            error.to_string().contains("setup_window_targeting"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn without_a_focused_window_only_atspi_asks_for_the_extension() {
+        let message = |backend| no_focused_window_message(backend);
+        assert!(message(GNOME_ATSPI_BACKEND).contains("setup_window_targeting"));
+        assert!(!message(GNOME_ATSPI_BACKEND).contains("pass a window target"));
+        assert!(message(GNOME_SHELL_EXTENSION_BACKEND).contains("pass a window target"));
     }
 
     #[test]
