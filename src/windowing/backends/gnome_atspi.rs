@@ -5,12 +5,11 @@
 
 use crate::atspi_tree::{list_app_windows, AccessibleWindow};
 use crate::diagnostics::hydrate_session_bus_env;
-use crate::terminal::enrich_terminal_windows;
+use crate::terminal::{drop_sessions_matched_by_order, enrich_terminal_windows};
 use crate::windowing::backends::gnome::GNOME_SHELL_EXTENSION_SERVICE;
 use crate::windowing::registry::BackendProbe;
 use crate::windowing::types::{WindowInfo, MAX_WINDOW_ID};
 use anyhow::{bail, Context, Result};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use zbus::names::BusName;
 
 pub const GNOME_ATSPI_BACKEND: &str = "gnome-atspi";
@@ -41,22 +40,25 @@ pub fn probe() -> BackendProbe {
         can_focus_apps: false,
         can_focus_windows: false,
         detail: match listed {
-            Ok(windows) => format!(
+            Ok(listing) => format!(
                 "AT-SPI listed {} windows; activating one needs the GNOME Shell extension",
-                windows.len()
+                listing.windows.len()
             ),
             Err(detail) => detail,
         },
     }
 }
 
-/// Apps that did not answer the last listing.
-static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
+pub(crate) struct Listing {
+    pub(crate) windows: Vec<WindowInfo>,
+    /// Apps that did not answer, so their windows are missing.
+    pub(crate) unanswered: usize,
+}
 
 /// The windows as they describe themselves. The focus is what they say, which
 /// is not enough to send input: a window can go on saying that it is active
 /// after it lost the focus (seen with Qt).
-pub async fn list_windows() -> Result<Vec<WindowInfo>> {
+pub(crate) async fn list_windows() -> Result<Listing> {
     hydrate_session_bus_env();
     ensure_gnome_wayland()?;
     let connection = zbus::Connection::session()
@@ -64,25 +66,34 @@ pub async fn list_windows() -> Result<Vec<WindowInfo>> {
         .context("failed to connect to session bus")?;
     let shell_pid = shell_pid_without_extension(&connection).await?;
     let listed = list_app_windows(Some(shell_pid)).await?;
-    UNANSWERED.store(listed.unanswered, Ordering::Relaxed);
     let mut windows = windows_from(listed.windows);
     enrich_terminal_windows(&mut windows);
-    Ok(windows)
+    // window_id is a hash here, so its order says nothing.
+    drop_sessions_matched_by_order(&mut windows);
+    listing(windows, listed.unanswered)
+}
+
+/// An empty list would only say that there are no windows, so when apps did
+/// not answer it is an error that says so.
+fn listing(windows: Vec<WindowInfo>, unanswered: usize) -> Result<Listing> {
+    match unanswered_note(unanswered) {
+        Some(note) if windows.is_empty() => bail!(note),
+        _ => Ok(Listing {
+            windows,
+            unanswered,
+        }),
+    }
 }
 
 /// What to add to an answer that may miss windows.
-pub(crate) fn unanswered_note() -> Option<String> {
-    note_for_unanswered(UNANSWERED.load(Ordering::Relaxed))
-}
-
-fn note_for_unanswered(apps: usize) -> Option<String> {
+pub(crate) fn unanswered_note(apps: usize) -> Option<String> {
     (apps > 0).then(|| {
         format!("{apps} running app(s) did not answer AT-SPI, so their windows are not listed")
     })
 }
 
 pub async fn focused_window() -> Result<Option<WindowInfo>> {
-    let windows = list_windows().await?;
+    let windows = list_windows().await?.windows;
     Ok(windows.into_iter().find(|window| window.focused))
 }
 
@@ -201,8 +212,17 @@ mod tests {
 
     #[test]
     fn says_that_windows_are_missing_only_when_an_app_did_not_answer() {
-        assert_eq!(note_for_unanswered(0), None);
-        assert!(note_for_unanswered(2).unwrap().starts_with("2 running app"));
+        assert_eq!(unanswered_note(0), None);
+        assert!(unanswered_note(2).unwrap().starts_with("2 running app"));
+    }
+
+    #[test]
+    fn an_empty_list_is_an_error_when_apps_did_not_answer() {
+        let error = listing(Vec::new(), 3).err().unwrap().to_string();
+        assert!(error.starts_with("3 running app"), "{error}");
+        assert!(listing(Vec::new(), 0).unwrap().windows.is_empty());
+        let some = listing(windows_from(vec![accessible(":1.7/w/1", "Draft")]), 3).unwrap();
+        assert_eq!((some.windows.len(), some.unanswered), (1, 3));
     }
 
     #[test]

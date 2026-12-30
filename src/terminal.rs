@@ -36,6 +36,9 @@ struct ProcessInfo {
     tty_paths: Vec<String>,
 }
 
+/// The confidence of a match between an app's only window and only session.
+const UNIQUE_MATCH: &str = "high";
+
 pub fn enrich_terminal_windows(windows: &mut [WindowInfo]) {
     // Reading every process takes most of a window query, and each targeted
     // input makes several, so read them only for a terminal.
@@ -47,6 +50,20 @@ pub fn enrich_terminal_windows(windows: &mut [WindowInfo]) {
         return;
     }
     enrich_terminal_windows_with_processes(windows, &processes);
+}
+
+/// Removes the sessions that were matched by creation order. They are wrong
+/// when the backend's window ids do not grow with each new window.
+pub(crate) fn drop_sessions_matched_by_order(windows: &mut [WindowInfo]) {
+    for window in windows {
+        if window
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.confidence != UNIQUE_MATCH)
+        {
+            window.terminal = None;
+        }
+    }
 }
 
 fn enrich_terminal_windows_with_processes(windows: &mut [WindowInfo], processes: &[ProcessInfo]) {
@@ -80,7 +97,7 @@ fn enrich_terminal_windows_with_processes(windows: &mut [WindowInfo], processes:
 
         let confidence = if window_indexes.len() == 1 && sessions.len() == 1 {
             Some((
-                "high",
+                UNIQUE_MATCH,
                 "Only one terminal window and one PTY session share the terminal app PID.",
             ))
         } else if window_indexes.len() == sessions.len() {
@@ -480,6 +497,30 @@ mod tests {
             second.active_process.as_ref().unwrap().command_name,
             "codex"
         );
+    }
+
+    #[test]
+    fn keeps_only_the_sessions_that_do_not_depend_on_window_order() {
+        let processes = vec![
+            process(100, 1, 1, "ghostty", None),
+            process(200, 100, 10, "sh", Some("/dev/pts/0")),
+            process(300, 100, 20, "sh", Some("/dev/pts/1")),
+            process(400, 1, 30, "ghostty", None),
+            process(500, 400, 40, "sh", Some("/dev/pts/2")),
+        ];
+        let mut windows = vec![
+            terminal_window(11, 100),
+            terminal_window(12, 100),
+            terminal_window(13, 400),
+        ];
+
+        enrich_terminal_windows_with_processes(&mut windows, &processes);
+        assert!(windows.iter().all(|window| window.terminal.is_some()));
+        drop_sessions_matched_by_order(&mut windows);
+
+        assert!(windows[0].terminal.is_none());
+        assert!(windows[1].terminal.is_none());
+        assert_eq!(windows[2].terminal.as_ref().unwrap().tty, "/dev/pts/2");
     }
 
     #[test]

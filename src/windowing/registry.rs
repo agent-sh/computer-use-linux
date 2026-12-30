@@ -4,6 +4,7 @@ use crate::windowing::backends::{
 use crate::windowing::types::WindowInfo;
 use anyhow::{anyhow, Result};
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use cosmic::COSMIC_WAYLAND_BACKEND;
 pub use gnome::{GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND};
@@ -195,6 +196,8 @@ pub struct WindowListing {
     /// answered, and X11 when its exact-focus list failed after GNOME Shell
     /// Introspect answered. A backend that listed no windows did not fail.
     pub failed_backends: Vec<&'static str>,
+    /// Apps whose windows are missing because they did not answer AT-SPI.
+    pub unanswered_apps: usize,
 }
 
 pub async fn list_windows() -> Result<Vec<WindowInfo>> {
@@ -202,10 +205,15 @@ pub async fn list_windows() -> Result<Vec<WindowInfo>> {
 }
 
 pub async fn list_windows_with_failures() -> Result<WindowListing> {
-    first_answer(list_windows_for, || {
-        x11::can_exact_focus().then(x11::list_windows_for_exact_focus)
-    })
-    .await
+    // Counted per call: doctor and other calls list windows at the same time.
+    let unanswered_apps = AtomicUsize::new(0);
+    let mut listing = first_answer(
+        |backend| list_windows_for(backend, &unanswered_apps),
+        || x11::can_exact_focus().then(x11::list_windows_for_exact_focus),
+    )
+    .await?;
+    listing.unanswered_apps = unanswered_apps.into_inner();
+    Ok(listing)
 }
 
 /// Lists through the first backend in `BACKEND_ORDER` that returns windows.
@@ -233,6 +241,7 @@ where
             return Ok(WindowListing {
                 windows,
                 failed_backends: misses.failed,
+                unanswered_apps: 0,
             });
         }
     }
@@ -280,11 +289,18 @@ fn usable_backend_windows(
     }
 }
 
-async fn list_windows_for(backend: BackendKind) -> Result<Vec<WindowInfo>> {
+async fn list_windows_for(
+    backend: BackendKind,
+    unanswered_apps: &AtomicUsize,
+) -> Result<Vec<WindowInfo>> {
     match backend {
         BackendKind::GnomeExtension => gnome::list_extension_windows().await,
         BackendKind::GnomeIntrospect => gnome::list_introspect_windows().await,
-        BackendKind::GnomeAtspi => gnome_atspi::list_windows().await,
+        BackendKind::GnomeAtspi => {
+            let listing = gnome_atspi::list_windows().await?;
+            unanswered_apps.store(listing.unanswered, Ordering::Relaxed);
+            Ok(listing.windows)
+        }
         BackendKind::Cosmic => cosmic::list_windows().await,
         BackendKind::Kwin => kwin::list_windows().await,
         BackendKind::Hyprland => hyprland::list_windows().await,

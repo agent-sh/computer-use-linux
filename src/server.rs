@@ -26,6 +26,7 @@ use crate::screenshot::{
 };
 use crate::terminal::{terminal_paste_shortcut, TerminalPasteShortcut};
 use crate::tree_encoding::{is_placeholder_text, NodeDetail, TreeNodes};
+use crate::windowing::backends::gnome_atspi;
 use crate::windowing::backends::kwin::{
     KwinElementClickPoint, KwinElementClickTarget, KwinElementFrame,
 };
@@ -12748,6 +12749,17 @@ impl BackgroundReport {
 /// The one-time notice when background delivery has no route.
 const BACKGROUND_NOTICE: &str = "Normal input would move the user's keyboard focus and pointer to the target. agent-workspace-linux (https://github.com/agent-sh/agent-workspace-linux) gives the agent its own session that never shares input with the user. To continue with normal input, repeat the call; this notice is not shown again in this session.";
 
+/// Why a window of the listing cannot receive background input at all. AT-SPI
+/// only lists windows, so none of them is an input target.
+fn background_window_refusal(window: &WindowInfo) -> Option<String> {
+    (window.backend == GNOME_ATSPI_BACKEND).then(|| {
+        format!(
+            "Nothing was sent: AT-SPI lists window_id {} but cannot confirm that it receives the input. Pass the tty of a terminal, or run setup_window_targeting to install the GNOME Shell extension.",
+            window.window_id
+        )
+    })
+}
+
 /// The window backend each seat route addresses windows through.
 fn seat_backend_matches(kind: crate::agent_seat::SeatKind, window: &WindowInfo) -> bool {
     use crate::agent_seat::SeatKind;
@@ -13151,6 +13163,9 @@ impl ComputerUseLinux {
             .map_err(|error| format!("Nothing was sent: {error:#}"))?;
         let window = resolve_window_target(&windows, target)
             .map_err(|error| format!("Nothing was sent: {error:#}"))?;
+        if let Some(refusal) = background_window_refusal(window) {
+            return Err(refusal.into());
+        }
         let seat = crate::agent_seat::availability();
         match window.terminal.as_ref() {
             Some(terminal) => {
@@ -15316,14 +15331,13 @@ fn untargeted_portal_target(window: &WindowInfo) -> Result<WindowTarget> {
 }
 
 async fn window_list_output() -> ListWindowsOutput {
-    match list_windows().await {
-        Ok(windows) => {
+    match registry::list_windows_with_failures().await {
+        Ok(listing) => {
+            let windows = listing.windows;
             let backend = window_backend(windows.iter());
             let mut note = registry::list_note(&backend).to_string();
-            if backend == GNOME_ATSPI_BACKEND {
-                if let Some(missing) = crate::windowing::backends::gnome_atspi::unanswered_note() {
-                    note = format!("{note} {missing}.");
-                }
+            if let Some(missing) = gnome_atspi::unanswered_note(listing.unanswered_apps) {
+                note = format!("{note} {missing}.");
             }
             ListWindowsOutput {
                 backend,
@@ -20023,6 +20037,16 @@ esac
             select_accessibility_app_id_filter(Some(&apps), "org.kde.kwrite"),
             UNMATCHABLE_ACCESSIBILITY_APP_FILTER
         );
+    }
+
+    #[test]
+    fn background_input_is_refused_only_for_windows_listed_by_atspi() {
+        let mut window = window_info(7, Some("Terminal"), None, None, Some(1));
+        assert_eq!(background_window_refusal(&window), None);
+        window.backend = GNOME_ATSPI_BACKEND.to_string();
+        assert!(background_window_refusal(&window)
+            .unwrap()
+            .starts_with("Nothing was sent: AT-SPI lists window_id 7"));
     }
 
     #[tokio::test]
