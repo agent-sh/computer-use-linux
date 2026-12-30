@@ -461,7 +461,7 @@ def run_sway(binary, root):
         check(failures, result.get('ok') is False and 'not over the target' in result.get('message', ''), f'a click off the target is refused: {result}')
         result = server.call('click', dict(x=rect['x'] + rect['width'] // 2, y=rect['y'] + rect['height'] // 2, delivery='background', window_title='clickterm'))
         check(failures, result.get('ok') is True, f'background click with the agent pointer: {result}')
-        pressed = re.compile(r'wl_pointer@\d+\.button\(\d+, \d+, 272, 1\)')
+        pressed = re.compile(r'wl_pointer[@#]\d+\.button\(\d+, \d+, 272, 1\)')
         delivered = result.get('ok') and wait_for(lambda: pressed.search(read(click_log) or ''), 'click delivery', 5)
         check(failures, bool(delivered), 'the click reached clickterm as a wl_pointer button press')
         current = seats()
