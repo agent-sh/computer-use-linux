@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.81] - 2026-12-31
+
 ### Fixed
 
 - GNOME keyboard switching no longer refuses desktops with more than 19 listed windows. Large lists use one backward step at a time, with the same half-second deadline for each Alt hold.
@@ -1474,7 +1476,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.81...HEAD
+[0.7.81]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...v0.7.81
 [0.7.80]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.79...v0.7.80
 [0.7.79]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.78...v0.7.79
 [0.7.78]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.77...v0.7.78
