@@ -3,6 +3,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "cul-secret";
@@ -16,11 +17,15 @@ struct Hermetic {
 
 impl Hermetic {
     fn new() -> Hermetic {
+        // Parallel tests can observe the same clock tick on a shared runner.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("cul-http-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cul-http-{}-{nanos}-{id}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         for program in [
