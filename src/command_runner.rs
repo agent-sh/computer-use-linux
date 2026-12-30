@@ -208,6 +208,22 @@ pub(crate) async fn output_child(child: Child, action: &str, timeout: Duration) 
     supervise_child(child, action, timeout, None, MAX_COMMAND_OUTPUT_BYTES).await
 }
 
+pub(crate) async fn output_child_with_stdin(
+    child: Child,
+    action: &str,
+    timeout: Duration,
+    input: Vec<u8>,
+) -> Result<Output> {
+    supervise_child(
+        child,
+        action,
+        timeout,
+        Some(input),
+        MAX_COMMAND_OUTPUT_BYTES,
+    )
+    .await
+}
+
 /// `output_with_timeout` for a command whose stdout is one large payload,
 /// such as a screenshot: stdout may reach `max_output` bytes while stderr
 /// stays under the command cap. The child keeps the same timeout,
