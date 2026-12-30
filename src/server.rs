@@ -28052,7 +28052,7 @@ mod post_action_capture_tests {
         let xdotool = dir.join("xdotool");
         std::fs::write(
             &xdotool,
-            "#!/bin/sh\nprintf 'xdotool\\n' >> \"$CUL_POST_ACTION_LOG\"\nexit \"${CUL_POST_ACTION_FAIL_INPUT:-0}\"\n",
+            "#!/bin/sh\n/bin/cat > /dev/null\nprintf 'xdotool\\n' >> \"$CUL_POST_ACTION_LOG\"\nexit \"${CUL_POST_ACTION_FAIL_INPUT:-0}\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&xdotool, std::fs::Permissions::from_mode(0o700)).unwrap();
