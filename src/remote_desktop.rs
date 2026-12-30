@@ -1210,6 +1210,76 @@ pub(crate) async fn press_key_chord(
     Ok(())
 }
 
+/// How long apps get to notice a keyboard the desktop did not have. What
+/// arrives before that is lost, and the portal still reports success.
+const NEW_KEYBOARD_SETTLE: Duration = Duration::from_millis(150);
+/// Shift does nothing by itself, so apps lose nothing with it.
+const KEY_LEFTSHIFT: i32 = 42;
+
+/// Gives a desktop without a keyboard the portal's one, and with it a keymap.
+pub(crate) async fn introduce_keyboard(
+    session: &PortalKeyboardSession,
+    operation_guard: InputOperationGuard,
+) -> Result<()> {
+    let input_guard = Arc::clone(&session.input_lock).lock_owned().await;
+    session.ensure_valid()?;
+    let proxy = input_proxy(&session.connection, session.ei.clone(), Vec::new()).await?;
+    let mut release_guard = KeyboardReleaseGuard::new(session, input_guard, operation_guard);
+    let key = PortalKey::Keycode(KEY_LEFTSHIFT);
+    release_guard.push(key);
+    notify_keyboard_key(&proxy, &session.session_handle, key, KEY_PRESSED).await?;
+    notify_keyboard_key(&proxy, &session.session_handle, key, KEY_RELEASED).await?;
+    release_guard.pop();
+    tokio::time::sleep(NEW_KEYBOARD_SETTLE).await;
+    Ok(())
+}
+
+/// Decides when the next key of a window switch goes out.
+pub(crate) trait KeyPace {
+    /// Waits until the compositor has handled the key just sent. False when
+    /// the switch must stop.
+    fn handled(&mut self) -> impl std::future::Future<Output = bool> + Send;
+}
+
+/// Press `key` `presses` times while holding `modifier`, each key once the one
+/// before it was handled. GNOME Shell takes a while to open its switcher and
+/// then looks whether the modifier is still down: when it is not, it picks the
+/// first window and drops the presses that are still waiting.
+pub(crate) async fn press_switch_chord<P: KeyPace + Send>(
+    session: &PortalKeyboardSession,
+    modifier: PortalKey,
+    key: PortalKey,
+    presses: usize,
+    pace: &mut P,
+    operation_guard: InputOperationGuard,
+) -> Result<()> {
+    let input_guard = Arc::clone(&session.input_lock).lock_owned().await;
+    session.ensure_valid()?;
+    let proxy = input_proxy(&session.connection, session.ei.clone(), Vec::new()).await?;
+    let mut release_guard = KeyboardReleaseGuard::new(session, input_guard, operation_guard);
+    let handle = &session.session_handle;
+    release_guard.push(modifier);
+    notify_keyboard_key(&proxy, handle, modifier, KEY_PRESSED).await?;
+    let mut go = pace.handled().await;
+    for _ in 0..presses {
+        if !go {
+            break;
+        }
+        release_guard.push(key);
+        notify_keyboard_key(&proxy, handle, key, KEY_PRESSED).await?;
+        go = pace.handled().await;
+        notify_keyboard_key(&proxy, handle, key, KEY_RELEASED).await?;
+        release_guard.pop();
+        go = go && pace.handled().await;
+    }
+    notify_keyboard_key(&proxy, handle, modifier, KEY_RELEASED).await?;
+    release_guard.pop();
+    if go {
+        pace.handled().await;
+    }
+    Ok(())
+}
+
 impl PointerReleaseGuard {
     fn new(
         session: &PortalPointerSession,
@@ -1484,6 +1554,21 @@ impl PortalKeyboardSession {
 
     pub(crate) fn same_session(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.valid, &other.valid)
+    }
+
+    /// Asks the portal, since the user can end a session from GNOME's panel.
+    pub(crate) async fn is_open(&self) -> bool {
+        let asked = self.connection.call_method(
+            Some(PORTAL_DESKTOP_SERVICE),
+            &self.session_handle,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(PORTAL_SESSION_INTERFACE, "version"),
+        );
+        self.is_valid()
+            && tokio::time::timeout(RELEASE_TIMEOUT, asked)
+                .await
+                .is_ok_and(|answer| answer.is_ok())
     }
 
     pub(crate) async fn wait_for_release_cleanup(&self) {

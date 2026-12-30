@@ -1,3 +1,4 @@
+pub(crate) mod alt_tab;
 pub mod backends;
 pub mod registry;
 pub mod target;

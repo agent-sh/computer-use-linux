@@ -340,7 +340,10 @@ pub fn doctor_report() -> DoctorReport {
     let platform = platform_report();
     let portals = portal_report();
     let accessibility = accessibility_report();
-    let windowing = windowing_report(&platform);
+    let windowing = windowing_report(
+        &platform,
+        portal_keyboard_input_available(&platform, &portals.remote_desktop_keyboard),
+    );
     let input = input_report();
     let readiness = readiness_report_with_portal_keyboard(
         &platform,
@@ -959,8 +962,22 @@ fn listed_by_atspi(backends: &BTreeMap<String, Check>) -> bool {
         .is_some_and(|check| check.ok)
 }
 
-fn windowing_report(platform: &PlatformReport) -> WindowingReport {
-    let probes = registry::probe_backends();
+/// GNOME without the Shell extension activates windows with portal keys.
+fn without_keys_no_focus(probe: &mut registry::BackendProbe, portal_keyboard: bool) {
+    if probe.id == GNOME_ATSPI_BACKEND && probe.can_focus_windows && !portal_keyboard {
+        probe.can_focus_apps = false;
+        probe.can_focus_windows = false;
+        probe
+            .detail
+            .push_str(", but the portal offers no keyboard, so no window can be activated");
+    }
+}
+
+fn windowing_report(platform: &PlatformReport, portal_keyboard: bool) -> WindowingReport {
+    let mut probes = registry::probe_backends();
+    for probe in &mut probes {
+        without_keys_no_focus(probe, portal_keyboard);
+    }
     let backend_check = |id: &str| {
         probes
             .iter()
@@ -986,6 +1003,12 @@ fn windowing_report(platform: &PlatformReport) -> WindowingReport {
             "Without the GNOME Shell extension, list_windows and focused_window read AT-SPI, without window positions, sizes or workspaces. No window can be activated and targeted keyboard input is refused. Run setup_window_targeting to install the extension."
         } else if !can_focus_windows {
             "A window listing backend is available for list_windows, but focused-window and targeted-input verification are unavailable (for example wmctrl is present but xprop is missing on X11)."
+        } else if backends
+            .get(GNOME_ATSPI_BACKEND)
+            .is_some_and(|check| check.ok)
+            && !gnome_shell_introspect.ok
+        {
+            "Without the GNOME Shell extension, list_windows and focused_window read AT-SPI, and activation presses Alt+Tab through the RemoteDesktop portal: slower, passing through other windows, without window positions, and it may not reach a window on another workspace. Run setup_window_targeting for direct activation."
         } else if cosmic_helper.ok && is_cosmic_wayland_platform(platform) {
             "A COSMIC Wayland window backend is available for list_windows, focused_window, and targeted input verification."
         } else if kwin.ok {
@@ -3451,6 +3474,29 @@ pub(crate) mod tests {
         assert!(check
             .detail
             .contains("hidden cursor mode is the interface default"));
+    }
+
+    #[test]
+    fn gnome_without_the_extension_can_focus_only_with_a_portal_keyboard() {
+        let probe = |id| registry::BackendProbe {
+            id,
+            ok: true,
+            can_list_windows: true,
+            can_focus_apps: true,
+            can_focus_windows: true,
+            detail: "listed 2 windows".to_string(),
+        };
+        let mut atspi = probe(GNOME_ATSPI_BACKEND);
+        without_keys_no_focus(&mut atspi, true);
+        assert!(atspi.can_focus_windows);
+        without_keys_no_focus(&mut atspi, false);
+        assert!(atspi.can_list_windows);
+        assert!(!atspi.can_focus_windows && !atspi.can_focus_apps);
+        assert!(atspi.detail.contains("no keyboard"), "{}", atspi.detail);
+
+        let mut extension = probe(GNOME_SHELL_EXTENSION_BACKEND);
+        without_keys_no_focus(&mut extension, false);
+        assert!(extension.can_focus_windows);
     }
 
     #[test]

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - On GNOME Wayland without the Shell extension, `list_windows` and `focused_window` read AT-SPI instead of failing. The list has no positions, sizes or workspaces, and misses apps without accessibility support. Activating a window and targeted input still need the extension.
+- `COMPUTER_USE_LINUX_GNOME_ALT_TAB=1` lets the server activate windows there with Alt+Tab, through the RemoteDesktop portal, for `activate_window` and window targets. Off by default, because it raises other windows on the way and holds Alt. It stops when the user types, and sends no input unless the target is confirmed. See "GNOME without the extension" in the README for the limits.
 
 ### Fixed
 

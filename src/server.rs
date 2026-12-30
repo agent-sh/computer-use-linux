@@ -31,7 +31,7 @@ use crate::windowing::backends::kwin::{
     KwinElementClickPoint, KwinElementClickTarget, KwinElementFrame,
 };
 use crate::windowing::registry;
-use crate::windowing::target::check_focus_kept;
+use crate::windowing::target::{check_focus_kept, failed_backend};
 use crate::windows::{
     focus_window_target, focused_window, focused_window_with_backend, list_windows,
     resolve_window_target, window_permission_hint, WindowFocusResult, WindowInfo, WindowTarget,
@@ -66,6 +66,9 @@ use xkeysym::key as xkey;
 use zbus::{Connection as ZbusConnection, Proxy as ZbusProxy};
 
 mod gnome_clipboard;
+mod window_switch;
+
+use window_switch::InputLock;
 
 const INPUT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 // Linux limits each exec argument (including its NUL) to 32 pages, at least
@@ -313,6 +316,8 @@ pub struct ComputerUseLinux {
     abs_pointer: Arc<Mutex<Option<crate::abs_pointer::AbsPointer>>>,
     portal_session_init_lock: Arc<tokio::sync::Mutex<()>>,
     input_operation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a window-switching chord has keys down.
+    window_switch_lock: Arc<tokio::sync::Mutex<()>>,
     /// Set once this server has told a caller that background delivery has
     /// no route here; later such calls use focused input without asking.
     background_notice_shown: Arc<std::sync::atomic::AtomicBool>,
@@ -715,7 +720,7 @@ impl ComputerUseLinux {
     ) -> Json<ResetPortalSessionOutput> {
         let devices = params.devices.unwrap_or_default();
         // No portal action is in flight while its session is closed.
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let mut closed = Vec::new();
         let mut retired = Vec::new();
         if devices.keyboard() {
@@ -998,7 +1003,7 @@ impl ComputerUseLinux {
         let received = Some(serde_json::json!(params.clone()));
         let target = params.into_target();
         self.indicator.action("activate_window").await;
-        match focus_window_target(&target).await {
+        match self.focus_window(&target, InputLock::Take).await {
             Ok(focus) => {
                 let ok = focus_satisfies_target(&focus, &target);
                 Json(ActivateWindowOutput {
@@ -1012,11 +1017,12 @@ impl ComputerUseLinux {
                 })
             }
             Err(error) => {
+                let backend = failed_backend(&error).to_string();
                 let error = format!("{error:#}");
                 Json(ActivateWindowOutput {
                     ok: false,
                     implemented: true,
-                    backend: UNAVAILABLE_BACKEND.to_string(),
+                    backend,
                     focus: None,
                     permissions_hint: window_permission_hint(&error),
                     error: Some(error),
@@ -2135,7 +2141,7 @@ impl ComputerUseLinux {
         let received = Some(serde_json::json!(params.clone()));
         let mut report = None;
         if params.delivery == Some(KeyboardDelivery::Background) {
-            let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+            let input_guard = self.lock_input().await;
             let button = match params
                 .button
                 .as_deref()
@@ -2203,7 +2209,7 @@ impl ComputerUseLinux {
                 }
             }
         }
-        let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let input_guard = self.lock_input().await;
         // Before the window is raised: a refused call changes nothing.
         match self.check_element_snapshot(
             "click",
@@ -2835,7 +2841,7 @@ impl ComputerUseLinux {
         Option<bool>,
         std::result::Result<ElementObservationTarget, String>,
     ) {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let received = Some(serde_json::json!(params.clone()));
         // An element_identifier names the object itself, not a snapshot node.
         match self.check_element_snapshot(
@@ -3012,7 +3018,7 @@ impl ComputerUseLinux {
                 "right" => (units, 0),
                 _ => return refused("direction must be up, down, left or right".to_string()),
             };
-            let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+            let input_guard = self.lock_input().await;
             let outcome = self
                 .background_pointer(
                     "scroll",
@@ -3052,7 +3058,7 @@ impl ComputerUseLinux {
                 }
             }
         }
-        let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let input_guard = self.lock_input().await;
         match self.check_element_snapshot(
             "scroll",
             params.snapshot_id.as_deref(),
@@ -3595,7 +3601,7 @@ impl ComputerUseLinux {
                 .await;
         }
         let received = Some(serde_json::json!(params.clone()));
-        let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let input_guard = self.lock_input().await;
         let outcome = match crate::virtual_pen::availability() {
             Ok(desktop) => {
                 self.background_pen(
@@ -3646,7 +3652,7 @@ impl ComputerUseLinux {
 
     async fn dispatch_drag(&self, params: DragParams) -> Json<ActionOutput> {
         let received = Some(serde_json::json!(params));
-        let input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let input_guard = self.lock_input().await;
         // Raise the target window first, as click and scroll do, and send
         // nothing when its focus can't be verified.
         let mut window_target = params.window_target();
@@ -4057,8 +4063,7 @@ impl ComputerUseLinux {
 
     async fn dispatch_press_key(&self, params: PressKeyParams) -> Json<ActionOutput> {
         let received = Some(serde_json::json!(params.clone()));
-        let input_guard =
-            InputOperationGuard::new(Arc::clone(&self.input_operation_lock).lock_owned().await);
+        let input_guard = InputOperationGuard::new(self.lock_input().await);
         if let Some(output) = self
             .hyprland_background_input(
                 "press_key",
@@ -4519,8 +4524,7 @@ impl ComputerUseLinux {
         if let Err(message) = preflight_type_text(&params.text, wtype_mode) {
             return Json(action_result("type_text", Err(message), received));
         }
-        let input_guard =
-            InputOperationGuard::new(Arc::clone(&self.input_operation_lock).lock_owned().await);
+        let input_guard = InputOperationGuard::new(self.lock_input().await);
         let window_target = params.window_target();
         if let Some(output) = self
             .hyprland_background_input(
@@ -9137,7 +9141,7 @@ impl ComputerUseLinux {
             return Ok(None);
         }
 
-        let focus = focus_window_target(target).await.map_err(|error| {
+        let focus = self.focus_window(target, InputLock::Held).await.map_err(|error| {
             let error = format!("{error:#}");
             if let Some(hint) = window_permission_hint(&error) {
                 format!("Did not send input because the target window could not be focused: {error}. {hint}")
@@ -9893,7 +9897,7 @@ impl ComputerUseLinux {
     /// otherwise a checked index could resolve to a different app's node.
     #[cfg(test)]
     async fn commit_snapshot(&self, nodes: &[AccessibilityNode], target_pid: Option<u32>) {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         self.cache_snapshot(nodes, target_pid);
     }
 
@@ -9903,7 +9907,7 @@ impl ComputerUseLinux {
         if self.require_snapshot_ids {
             return;
         }
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         self.clear_snapshot();
     }
 
@@ -10032,7 +10036,7 @@ impl ComputerUseLinux {
         window_scope: Option<String>,
         detail: NodeDetail,
     ) -> String {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         self.store_snapshot_for(
             nodes,
             target_pid,
@@ -10055,7 +10059,7 @@ impl ComputerUseLinux {
         scoped: bool,
         shape: TreeShape,
     ) -> String {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let recovery_scope = scoped.then(|| AccessibilityRecoveryScope {
             params: params.clone(),
             target_pid,
@@ -11075,7 +11079,7 @@ impl ComputerUseLinux {
         R: FnOnce(AccessibilityRecoveryScope) -> RFut,
         RFut: Future<Output = Result<RefreshedAccessibilitySnapshot>>,
     {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let received = Some(serde_json::json!(params.clone()));
         // An element_identifier names the object itself, not a snapshot node.
         match self.check_element_snapshot(
@@ -13787,9 +13791,7 @@ impl ComputerUseLinux {
                     .await
             }
             (BackgroundRoute::Seat(window, kind), input, _) => {
-                let input_guard = InputOperationGuard::new(
-                    Arc::clone(&self.input_operation_lock).lock_owned().await,
-                );
+                let input_guard = InputOperationGuard::new(self.lock_input().await);
                 self.background_seat(window, *kind, input, input_guard)
                     .await
             }
@@ -13875,7 +13877,7 @@ impl ComputerUseLinux {
         target: &WindowTarget,
         background: &BackgroundKeyboardParams,
     ) -> BackgroundResult<String> {
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let identifier = trimmed_nonempty(background.element_identifier.as_deref());
         self.check_element_snapshot(
             "type_text",
@@ -14014,7 +14016,7 @@ impl ComputerUseLinux {
         let tab = crate::devtools::select_tab(&tabs, selector)
             .map_err(|error| format!("Nothing was sent: {error}."))?
             .clone();
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let place = format!("tab {} ({:?})", tab.id, tab.title);
         let result = match (input, chord) {
             (BackgroundInput::Text(text), _) => {
@@ -14081,7 +14083,7 @@ impl ComputerUseLinux {
                 BackgroundRefusal::NoRoute(format!("{route} on {}: {reason}", tty.display()))
             })?;
         }
-        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let _input_guard = self.lock_input().await;
         let result = match (input, chord) {
             (BackgroundInput::Text(text), _) => {
                 // Terminals may be at an obscured password prompt, matching focused terminal masking.
@@ -15380,12 +15382,21 @@ where
     }
 }
 
+/// Why portal keys without a window target are refused when AT-SPI listed.
+fn atspi_portal_keyboard_refusal() -> &'static str {
+    if crate::windowing::alt_tab::enabled() {
+        "Portal keyboard input without a window target needs the GNOME Shell extension: AT-SPI does not see the focus of every app. Pass a window target, or run setup_window_targeting. No input was sent."
+    } else {
+        ATSPI_PORTAL_KEYBOARD_REFUSAL
+    }
+}
+
 const ATSPI_PORTAL_KEYBOARD_REFUSAL: &str = "Portal keyboard input needs the GNOME Shell extension to know which window receives it: AT-SPI does not see the focus of every app. Run setup_window_targeting. No input was sent.";
 
 /// A window target helps only when the backend can focus one.
 fn no_focused_window_message(backend: &str) -> &'static str {
     if backend == GNOME_ATSPI_BACKEND {
-        ATSPI_PORTAL_KEYBOARD_REFUSAL
+        atspi_portal_keyboard_refusal()
     } else {
         "Portal keyboard input requires a focused window before consent; pass a window target. No input was sent."
     }
@@ -15414,7 +15425,7 @@ fn indicator_focus_pid(window: &WindowInfo) -> Option<u32> {
 /// Pins the focused window for portal keys that name no window.
 fn untargeted_portal_target(window: &WindowInfo) -> Result<WindowTarget> {
     if window.backend == GNOME_ATSPI_BACKEND {
-        anyhow::bail!(ATSPI_PORTAL_KEYBOARD_REFUSAL);
+        anyhow::bail!(atspi_portal_keyboard_refusal());
     }
     let target = portal_focus_target(&WindowTarget::default(), window);
     if !target.has_target() {
@@ -21638,6 +21649,20 @@ esac
         assert!(backend.cached_node(2).is_none());
         backend.cache_snapshot_with_window(&nodes, Some(4242), None, Some(&kwin_window(42)));
         assert_eq!(backend.cached_node(2).unwrap().index, 2);
+    }
+
+    #[test]
+    fn keys_without_a_window_target_are_refused_when_only_at_spi_knows_the_focus() {
+        let focused = |backend: &str| WindowInfo {
+            backend: backend.to_string(),
+            ..kwin_window(42)
+        };
+        let error = untargeted_portal_target(&focused(GNOME_ATSPI_BACKEND))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("No input was sent"), "{error}");
+        let pinned = untargeted_portal_target(&focused(GNOME_SHELL_EXTENSION_BACKEND)).unwrap();
+        assert_eq!(pinned.window_id, Some(42));
     }
 
     #[test]

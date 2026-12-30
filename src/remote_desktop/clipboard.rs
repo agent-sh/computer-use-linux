@@ -1527,6 +1527,124 @@ mod tests {
         assert_eq!(state.lock().unwrap().closed_sessions, 1);
     }
 
+    /// Records the keys sent at each wait, and stops at `stop_at`.
+    struct Pace {
+        state: Arc<StdMutex<FakePortalState>>,
+        sent: Vec<usize>,
+        stop_at: Option<usize>,
+    }
+
+    impl KeyPace for Pace {
+        async fn handled(&mut self) -> bool {
+            self.sent.push(self.state.lock().unwrap().keycodes.len());
+            self.stop_at != Some(self.sent.len())
+        }
+    }
+
+    const ALT: i32 = 56;
+    const TAB: i32 = 15;
+
+    async fn switch_keys(stop_at: Option<usize>) -> (Vec<usize>, Vec<(i32, u32)>) {
+        let state = Arc::new(StdMutex::new(FakePortalState {
+            grant_clipboard: true,
+            ..Default::default()
+        }));
+        let (_bus, _portal_conn, client_conn) = start_fake_portal(Arc::clone(&state)).await;
+        let session = start_portal_keyboard_clipboard_session_on(client_conn, None, false)
+            .await
+            .unwrap();
+        let mut pace = Pace {
+            state: Arc::clone(&state),
+            sent: Vec::new(),
+            stop_at,
+        };
+        let lock = Arc::new(AsyncMutex::new(()));
+        press_switch_chord(
+            session.keyboard(),
+            PortalKey::Keycode(ALT),
+            PortalKey::Keycode(TAB),
+            2,
+            &mut pace,
+            InputOperationGuard::new(Arc::clone(&lock).lock_owned().await),
+        )
+        .await
+        .unwrap();
+        session.close().await;
+        let keys = state.lock().unwrap().keycodes.clone();
+        (pace.sent, keys)
+    }
+
+    #[tokio::test]
+    async fn a_window_switch_waits_for_the_shell_after_every_key() {
+        let (sent, keys) = switch_keys(None).await;
+        assert_eq!(sent, [1, 2, 3, 4, 5, 6]);
+        let tab = [(TAB, KEY_PRESSED), (TAB, KEY_RELEASED)];
+        assert_eq!(
+            keys,
+            [
+                &[(ALT, KEY_PRESSED)][..],
+                &tab,
+                &tab,
+                &[(ALT, KEY_RELEASED)][..]
+            ]
+            .concat()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_window_switch_told_to_stop_lets_go_of_every_key() {
+        // At the first Tab, while it is down.
+        let (_, keys) = switch_keys(Some(2)).await;
+        assert_eq!(
+            keys,
+            [
+                (ALT, KEY_PRESSED),
+                (TAB, KEY_PRESSED),
+                (TAB, KEY_RELEASED),
+                (ALT, KEY_RELEASED)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_window_switch_that_fails_midway_lets_go_of_the_modifier() {
+        let state = Arc::new(StdMutex::new(FakePortalState {
+            grant_clipboard: true,
+            fail_keycode_press_index: Some(2),
+            ..Default::default()
+        }));
+        let (_bus, _portal_conn, client_conn) = start_fake_portal(Arc::clone(&state)).await;
+        let session = start_portal_keyboard_clipboard_session_on(client_conn, None, false)
+            .await
+            .unwrap();
+
+        let mut pace = Pace {
+            state: Arc::clone(&state),
+            sent: Vec::new(),
+            stop_at: None,
+        };
+        let lock = Arc::new(AsyncMutex::new(()));
+        press_switch_chord(
+            session.keyboard(),
+            PortalKey::Keycode(ALT),
+            PortalKey::Keycode(TAB),
+            3,
+            &mut pace,
+            InputOperationGuard::new(Arc::clone(&lock).lock_owned().await),
+        )
+        .await
+        .expect_err("the second Tab must fail");
+
+        // The next input waits for this lock.
+        drop(lock.lock().await);
+        assert_eq!(
+            state.lock().unwrap().keycodes.last(),
+            Some(&(ALT, KEY_RELEASED))
+        );
+        session.wait_for_keyboard_cleanup().await;
+        session.close().await;
+    }
+
     #[tokio::test]
     async fn fake_portal_keyboard_cleanup_closes_session_when_key_release_fails() {
         let state = Arc::new(StdMutex::new(FakePortalState {

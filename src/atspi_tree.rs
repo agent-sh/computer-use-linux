@@ -2478,7 +2478,7 @@ async fn verify_inserted_text(
     }))
 }
 
-async fn connect() -> Result<AccessibilityConnection> {
+pub(crate) async fn connect() -> Result<AccessibilityConnection> {
     hydrate_session_bus_env();
     AccessibilityConnection::new()
         .await
@@ -3081,6 +3081,9 @@ pub(crate) struct AccessibleWindow {
     pub(crate) title: Option<String>,
     pub(crate) active: bool,
     pub(crate) minimized: bool,
+    pub(crate) modal: bool,
+    /// A dialog by its role. Qt does not say which ones are modal.
+    pub(crate) dialog: bool,
 }
 
 #[derive(Debug, Default)]
@@ -3095,11 +3098,7 @@ const APP_WINDOWS_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The windows of every app on the accessibility bus, without those of the
 /// process `except_pid`.
-pub(crate) async fn list_app_windows(except_pid: Option<u32>) -> Result<AppWindows> {
-    list_app_windows_on(&connect().await?, except_pid).await
-}
-
-async fn list_app_windows_on(
+pub(crate) async fn list_app_windows_on(
     conn: &AccessibilityConnection,
     except_pid: Option<u32>,
 ) -> Result<AppWindows> {
@@ -3163,6 +3162,8 @@ async fn windows_of_app(
             title: optional_string(proxy.name().await.ok()),
             active: states.contains(atspi::State::Active),
             minimized: states.contains(atspi::State::Iconified),
+            modal: states.contains(atspi::State::Modal),
+            dialog: matches!(role.as_str(), "dialog" | "file chooser"),
         });
     }
     Some(windows)

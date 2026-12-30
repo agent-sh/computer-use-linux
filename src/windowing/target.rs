@@ -1,4 +1,5 @@
-use crate::windowing::backends::x11;
+use crate::windowing::alt_tab::{self, Switcher};
+use crate::windowing::backends::{gnome_atspi, x11};
 use crate::windowing::registry::{self, WINDOW_PERMISSION_HINT};
 use crate::windowing::types::{WindowFocusResult, WindowInfo, WindowTarget};
 use anyhow::{bail, Context, Result};
@@ -39,28 +40,132 @@ pub(crate) fn focused_in(windows: Vec<WindowInfo>) -> (String, Option<WindowInfo
     (backend, windows.into_iter().find(|window| window.focused))
 }
 
+/// Focuses `target`. Where that takes key presses, as on GNOME Wayland without
+/// the Shell extension, this only verifies a window that has the focus.
 pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusResult> {
+    focus_window_target_with(target, None::<&NoSwitcher>).await
+}
+
+/// For callers that must not send keys. Never constructed.
+enum NoSwitcher {}
+
+impl Switcher for NoSwitcher {
+    fn says_active(&self, _window_id: u64) -> bool {
+        match *self {}
+    }
+
+    async fn prepare(&self) -> Result<()> {
+        match *self {}
+    }
+
+    async fn refusal(&self) -> Option<String> {
+        match *self {}
+    }
+
+    async fn send(&self, _switch: alt_tab::Switch) -> Result<()> {
+        match *self {}
+    }
+
+    async fn windows(&self) -> Result<Vec<WindowInfo>> {
+        match *self {}
+    }
+
+    fn dialog(&self, _window_id: u64) -> Option<alt_tab::Dialog> {
+        match *self {}
+    }
+}
+
+/// `switcher` presses the window-switching keys where no program can ask the
+/// compositor for the focus.
+pub(crate) async fn focus_window_target_with<S: Switcher>(
+    target: &WindowTarget,
+    switcher: Option<&S>,
+) -> Result<WindowFocusResult> {
     if !target.has_target() {
         bail!("Pass window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd to target a window.");
     }
 
-    let windows = list_windows().await?;
+    let listing = registry::list_windows_with_failures().await?;
+    let switches = switches_with_keys(&listing.windows);
+    let focused = focus_listed_window(listing.windows, target, switcher).await;
+    if !switches {
+        return focused;
+    }
+    focused.map_err(|error| {
+        let error = match gnome_atspi::unanswered_note(listing.unanswered_apps) {
+            Some(note) => anyhow::anyhow!("{error:#} {note}."),
+            None => error,
+        };
+        failed_on(registry::GNOME_ATSPI_BACKEND, error)
+    })
+}
+
+/// Whether activating one of these windows takes Alt+Tab.
+fn switches_with_keys(windows: &[WindowInfo]) -> bool {
+    alt_tab::enabled()
+        && windows
+            .iter()
+            .any(|window| window.backend == registry::GNOME_ATSPI_BACKEND)
+}
+
+/// An error of a backend that works, so that the answer does not call it
+/// unavailable.
+#[derive(Debug)]
+struct FailedOn {
+    backend: &'static str,
+    error: anyhow::Error,
+}
+
+impl std::fmt::Display for FailedOn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:#}", self.error)
+    }
+}
+
+impl std::error::Error for FailedOn {}
+
+fn failed_on(backend: &'static str, error: anyhow::Error) -> anyhow::Error {
+    FailedOn { backend, error }.into()
+}
+
+pub(crate) fn failed_backend(error: &anyhow::Error) -> &'static str {
+    error
+        .downcast_ref::<FailedOn>()
+        .map_or(registry::UNAVAILABLE_BACKEND, |failed| failed.backend)
+}
+
+async fn focus_listed_window<S: Switcher>(
+    windows: Vec<WindowInfo>,
+    target: &WindowTarget,
+    switcher: Option<&S>,
+) -> Result<WindowFocusResult> {
     let requested_window = resolve_window_target(&windows, target)?.clone();
     ensure_backend_can_focus_target(target, &requested_window)?;
     let only_window_of_app = windows_of_same_app(&requested_window, &windows).count() == 1;
 
     // GNOME Shell's FocusApp selects an icon in the overview, not a window.
     // Introspect can safely verify an already focused app, but cannot raise it.
-    let passive = requested_window.backend == registry::GNOME_SHELL_INTROSPECT_BACKEND;
-    let focused_window = if passive {
+    let introspect = requested_window.backend == registry::GNOME_SHELL_INTROSPECT_BACKEND;
+    let keyboard = requested_window.backend == registry::GNOME_ATSPI_BACKEND;
+    let focused_window = if introspect {
         windows.into_iter().find(|window| window.focused)
     } else {
-        registry::activate_window(&requested_window).await?;
+        match switcher.filter(|_| keyboard) {
+            Some(switcher) => alt_tab::activate(switcher, &requested_window).await?,
+            None if keyboard && requested_window.focused => {}
+            None => registry::activate_window(&requested_window).await?,
+        }
         wait_for_focused_window(&requested_window).await
     };
     let exact_window_focused = focused_window
         .as_ref()
         .is_some_and(|window| window.window_id == requested_window.window_id);
+    if keyboard && !exact_window_focused {
+        bail!(
+            "window_id {} got the focus and lost it again at once. If it is still needed, try again.",
+            requested_window.window_id
+        );
+    }
     let app_focused = focused_window
         .as_ref()
         .is_some_and(|window| same_optional_string(&window.app_id, &requested_window.app_id));
@@ -72,7 +177,9 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
         exact_window_focused,
         app_focused,
         only_window_of_app,
-        note: if passive {
+        note: if keyboard {
+            "Without the GNOME Shell extension, windows are switched with Alt+Tab and the focus is what the apps report through AT-SPI."
+        } else if introspect {
             "GNOME Introspect only verifies current app focus. Focus the target manually or install the GNOME Shell extension to activate windows."
         } else {
             "Computer Use activated the requested window through the available window backend, then verified focus through a fresh window query."
@@ -149,8 +256,9 @@ pub(crate) fn ensure_backend_can_focus_target(
     window: &WindowInfo,
 ) -> Result<()> {
     // Not even a window that says it has the focus: AT-SPI misses the focus
-    // of apps without accessibility support and of GNOME Shell itself.
-    if window.backend == registry::GNOME_ATSPI_BACKEND {
+    // of apps without accessibility support and of GNOME Shell itself. Alt+Tab
+    // checks which windows can be believed.
+    if window.backend == registry::GNOME_ATSPI_BACKEND && !alt_tab::enabled() {
         bail!(
             "AT-SPI lists window_id {} but cannot activate it or confirm that it receives the input. Run setup_window_targeting to install the GNOME Shell extension.",
             window.window_id
@@ -238,6 +346,12 @@ pub fn resolve_window_target<'a>(
         return unique_window_match(matches, "terminal target");
     }
 
+    // Keys that raise the wrong window cannot be taken back, so a target that
+    // fits several is refused here instead of taking the first.
+    if switches_with_keys(windows) {
+        return resolve_the_only_window(windows, target);
+    }
+
     if let Some(pid) = target.pid {
         let matches = windows
             .iter()
@@ -276,6 +390,69 @@ pub fn resolve_window_target<'a>(
     }
 
     bail!("Pass window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd to target a window.");
+}
+
+/// The one window that fits every field given. An exact app_id or title wins
+/// over a partial one.
+fn resolve_the_only_window<'a>(
+    windows: &'a [WindowInfo],
+    target: &WindowTarget,
+) -> Result<&'a WindowInfo> {
+    let mut matches: Vec<&WindowInfo> = windows.iter().collect();
+    let mut given = Vec::new();
+    if let Some(pid) = target.pid {
+        matches.retain(|window| window.pid == Some(pid));
+        given.push(format!("pid {pid}"));
+    }
+    if let Some(app_id) = normalized_target(target.app_id.as_deref()) {
+        matches = exact_or_partial(
+            matches,
+            |window| window.app_id.as_deref(),
+            |value| value.eq_ignore_ascii_case(&app_id),
+            |value| crate::windowing::types::app_id_matches(value, &app_id),
+        );
+        given.push(format!("app_id {app_id:?}"));
+    }
+    if let Some(wm_class) = normalized_target(target.wm_class.as_deref()) {
+        matches.retain(|window| optional_exact_match(&window.wm_class, Some(&wm_class)));
+        given.push(format!("wm_class {wm_class:?}"));
+    }
+    if let Some(title) = normalized_target(target.title.as_deref()) {
+        let title_lower = title.to_lowercase();
+        matches = exact_or_partial(
+            matches,
+            |window| window.title.as_deref(),
+            |value| value.trim().to_lowercase() == title_lower,
+            |value| value.to_lowercase().contains(&title_lower),
+        );
+        given.push(format!("title {title:?}"));
+    }
+    let each: Vec<_> = matches.iter().map(|window| tell_apart(window)).collect();
+    unique_window_match(matches, &given.join(", ")).map_err(|error| match each.len() {
+        0 => error,
+        _ => anyhow::anyhow!("{error} {}.", each.join("; ")),
+    })
+}
+
+fn exact_or_partial(
+    windows: Vec<&WindowInfo>,
+    field: impl Fn(&WindowInfo) -> Option<&str>,
+    exact: impl Fn(&str) -> bool,
+    partial: impl Fn(&str) -> bool,
+) -> Vec<&WindowInfo> {
+    let fit = |test: &dyn Fn(&str) -> bool| {
+        windows
+            .iter()
+            .copied()
+            .filter(|window| field(window).is_some_and(test))
+            .collect::<Vec<_>>()
+    };
+    let exact = fit(&exact);
+    if exact.is_empty() {
+        fit(&partial)
+    } else {
+        exact
+    }
 }
 
 fn resolve_app_id_target<'a>(windows: &'a [WindowInfo], app_id: &str) -> Result<&'a WindowInfo> {
@@ -332,6 +509,22 @@ fn unique_window_match<'a>(
             );
         }
     }
+}
+
+/// What AT-SPI knows of a window besides its id: no position, no workspace.
+fn tell_apart(window: &WindowInfo) -> String {
+    let known = [
+        window.app_id.as_ref().map(|app| format!("app_id {app:?}")),
+        window.pid.map(|pid| format!("pid {pid}")),
+        window.focused.then(|| "active now".to_string()),
+        window.hidden.then(|| "minimized".to_string()),
+    ];
+    format!(
+        "{} is {:?} ({})",
+        window.window_id,
+        window.title.as_deref().unwrap_or_default(),
+        known.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    )
 }
 
 fn window_matches_terminal_target(window: &WindowInfo, target: &WindowTarget) -> bool {
@@ -460,6 +653,86 @@ fn same_optional_string(left: &Option<String>, right: &Option<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn titled(window_id: u64, title: &str) -> WindowInfo {
+        WindowInfo {
+            title: Some(title.to_string()),
+            backend: registry::GNOME_ATSPI_BACKEND.to_string(),
+            focused: false,
+            ..focused_test_window(window_id)
+        }
+    }
+
+    fn title_target(title: &str) -> WindowTarget {
+        WindowTarget {
+            title: Some(title.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_title_that_fits_two_windows_is_refused_with_their_ids_when_keys_would_switch() {
+        let windows = [titled(1, "Notes"), titled(2, "Notes")];
+        let error = resolve_the_only_window(&windows, &title_target("notes"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("matched multiple windows (1, 2)"), "{error}");
+    }
+
+    #[test]
+    fn a_refusal_between_two_windows_says_what_tells_them_apart() {
+        let python = |id, pid, focused| WindowInfo {
+            app_id: Some("python3".to_string()),
+            pid: Some(pid),
+            focused,
+            ..titled(id, "Notes")
+        };
+        let windows = [python(1, 71, false), python(2, 72, true)];
+        let error = resolve_the_only_window(&windows, &title_target("notes"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(r#"1 is "Notes" (app_id "python3", pid 71); 2 is "Notes" (app_id "python3", pid 72, active now)."#),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_failed_activation_keeps_the_backend_and_the_text() {
+        let error = anyhow::anyhow!("cause").context("not activated");
+        let error = failed_on(registry::GNOME_ATSPI_BACKEND, error);
+        assert_eq!(failed_backend(&error), registry::GNOME_ATSPI_BACKEND);
+        assert_eq!(format!("{error:#}"), "not activated: cause");
+        let other = anyhow::anyhow!("no session bus");
+        assert_eq!(failed_backend(&other), registry::UNAVAILABLE_BACKEND);
+    }
+
+    #[test]
+    fn an_app_id_that_fits_two_windows_is_refused_until_the_title_tells_them_apart() {
+        let windows = [(1, "News"), (2, "Bank"), (3, "Bank")].map(|(id, title)| WindowInfo {
+            app_id: Some(if id == 3 { "Editor" } else { "Google Chrome" }.to_string()),
+            ..titled(id, title)
+        });
+        let mut target = WindowTarget {
+            app_id: Some("google chrome".to_string()),
+            ..Default::default()
+        };
+        let error = resolve_the_only_window(&windows, &target)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("matched multiple windows (1, 2)"), "{error}");
+
+        target.title = Some("Bank".to_string());
+        let window = resolve_the_only_window(&windows, &target).unwrap();
+        assert_eq!(window.window_id, 2);
+    }
+
+    #[test]
+    fn the_exact_title_wins_over_one_that_contains_it_when_keys_would_switch() {
+        let windows = [titled(1, "Notes - Draft"), titled(2, "Notes")];
+        let window = resolve_the_only_window(&windows, &title_target("Notes")).unwrap();
+        assert_eq!(window.window_id, 2);
+    }
 
     #[test]
     fn focus_verification_allows_workspace_transition_latency() {

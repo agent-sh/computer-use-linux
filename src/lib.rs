@@ -19,6 +19,7 @@ mod identity;
 pub mod indicator;
 mod keyboard_keymap;
 mod niri_clipboard;
+mod own_keys;
 mod pixelflux;
 mod pointer_path;
 mod remote_desktop;
@@ -42,13 +43,13 @@ mod ydotool;
 
 pub mod atspi_tree {
     pub(crate) use crate::atspi_tree_impl::{
-        accessibility_chrome_context, element_role_states_actions, focus_element,
+        accessibility_chrome_context, connect, element_role_states_actions, focus_element,
         focused_element_summary_in_app, insert_text_at_focus, insert_text_into_element,
-        is_window_role, list_accessible_apps, list_app_windows, object_ref_application_pid,
+        is_window_role, list_accessible_apps, list_app_windows_on, object_ref_application_pid,
         object_ref_owner_pid, object_ref_scrolled_view_extents, object_ref_window_extents,
         perform_action, perform_named_action, probe_focused_element, set_element_value,
         snapshot_accessibility_tree, snapshot_limits, verify_object_ref_window,
-        AccessibleAppSummary, AccessibleWindow, AppLookup, EditableTextSetOutcome,
+        AccessibleAppSummary, AccessibleWindow, AppLookup, AppWindows, EditableTextSetOutcome,
         ElementWindowMatch, FocusProbe, FocusedElementSummary, FocusedTextInsert, TreeLimits,
         ValueSetInvocation, UNKNOWN_ROLE,
     };

@@ -1,3 +1,4 @@
+use crate::windowing::alt_tab;
 use crate::windowing::backends::{
     cosmic, gnome, gnome_atspi, hyprland, i3, kwin, labwc, niri, umbriel, wlr_foreign_toplevel, x11,
 };
@@ -22,6 +23,8 @@ pub use x11::X11_BACKEND;
 pub const UNAVAILABLE_BACKEND: &str = "unavailable";
 
 pub const WINDOW_PERMISSION_HINT: &str = "Computer Use could not access a supported window list backend. Targeted window input requires session-bus access plus GNOME Shell Introspect, the computer-use-linux GNOME Shell extension, AT-SPI on GNOME, the COSMIC Wayland helper, KWin/Plasma DBus scripting, Hyprland hyprctl, the niri IPC socket, labwc.sock, i3-msg or swaymsg, or zwlr_foreign_toplevel_manager_v1. On GNOME, run setup_window_targeting to install the extension backend.";
+
+const ALT_TAB_LIST_NOTE: &str = "Window list came from AT-SPI, because the GNOME Shell extension is not running. It has no positions, sizes or workspaces, and apps without accessibility support are missing. The focused window is the one that says it is active, which is not confirmed. Activation presses Alt+Tab through the RemoteDesktop portal and passes through other windows on the way. Terminal windows may include best-effort PTY and active-process context when the process tree is readable.";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BackendDescriptor {
@@ -172,6 +175,9 @@ pub fn descriptor(id: &str) -> Option<&'static BackendDescriptor> {
 }
 
 pub fn list_note(id: &str) -> &'static str {
+    if id == GNOME_ATSPI_BACKEND && alt_tab::enabled() {
+        return ALT_TAB_LIST_NOTE;
+    }
     descriptor(id)
         .map(|descriptor| descriptor.list_note)
         .unwrap_or_else(|| {
@@ -184,6 +190,8 @@ pub fn list_note(id: &str) -> &'static str {
 pub fn backend_can_exact_focus(id: &str) -> bool {
     if id == X11_BACKEND {
         x11::can_exact_focus()
+    } else if id == GNOME_ATSPI_BACKEND {
+        alt_tab::enabled()
     } else {
         descriptor(id).is_some_and(|descriptor| descriptor.can_exact_focus)
     }

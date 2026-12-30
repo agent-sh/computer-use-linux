@@ -91,6 +91,9 @@ xkeysym = "0.2.1"
 zbus = "5.14.0"
 zbus_xml = "5.1.1"
 
+[dev-dependencies]
+tokio = { version = "1.53.3", features = ["test-util"] }
+
 [profile.dev]
 # Keep file and line numbers in backtraces without full variable/type debug info.
 debug = "line-tables-only"
