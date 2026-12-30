@@ -1223,10 +1223,10 @@ async fn press_repeated_chord(
         release_guard.push(*modifier);
         notify_keyboard_key(&proxy, &session.session_handle, *modifier, KEY_PRESSED).await?;
     }
-    for _ in 0..count {
+    for index in 0..count {
         release_guard.push(key);
         notify_keyboard_key(&proxy, &session.session_handle, key, KEY_PRESSED).await?;
-        tokio::time::sleep(Duration::from_millis(35)).await;
+        tokio::time::sleep(Duration::from_millis(if index == 0 { 35 } else { 20 })).await;
         notify_keyboard_key(&proxy, &session.session_handle, key, KEY_RELEASED).await?;
         release_guard.pop();
     }

@@ -8,6 +8,11 @@ use std::time::Duration;
 use tokio::time::{sleep, timeout};
 use zbus::{Connection, Proxy};
 
+// At most 18 taps per chord: 35 ms to open the switcher, then 17
+// repeats at 20 ms. Reserve 125 ms of the Alt hold for portal round trips.
+const MAX_TAPS: usize = 18;
+const ALT_LIMIT: Duration = Duration::from_millis(500);
+
 pub(crate) fn enabled() -> bool {
     std::env::var("COMPUTER_USE_LINUX_GNOME_ALT_TAB").as_deref() == Ok("1")
 }
@@ -88,6 +93,10 @@ async fn switch(
     let bus = Connection::session().await?;
     let mut list = gnome_atspi::list_windows().await?;
     let mut current = active(&list, target)?;
+    ensure!(
+        list.windows.len() <= MAX_TAPS + 1,
+        "GNOME switching supports at most 19 listed windows to limit how long Alt is held"
+    );
     // A stale Active bit can survive loss of focus. Before typing, require
     // the target to change from inactive to active in this operation.
     let cycle = require_transition && same(&current, target);
@@ -142,7 +151,7 @@ async fn switch(
             );
             // Bound how long Alt can be held, including a stalled portal.
             timeout(
-                Duration::from_millis(500),
+                ALT_LIMIT,
                 switch_chord(session, within_app, count, guard.clone()),
             )
             .await
@@ -177,12 +186,13 @@ pub(crate) async fn activate(
     guard: InputOperationGuard,
     require_transition: bool,
 ) -> Result<WindowFocusResult> {
-    let current = timeout(
-        Duration::from_secs(5),
-        switch(&target, session, guard, require_transition),
-    )
-    .await
-    .context("GNOME switching timed out")??;
+    // Allow one full chord (500 ms), settling and idle time (520 ms),
+    // and two AT-SPI observations per step, plus startup and final checks.
+    let step = ALT_LIMIT + Duration::from_millis(520) + 2 * Duration::from_millis(1500);
+    let budget = Duration::from_secs(5) + step * (MAX_TAPS + 1) as u32;
+    let current = timeout(budget, switch(&target, session, guard, require_transition))
+        .await
+        .context("GNOME switching timed out")??;
     Ok(WindowFocusResult {
         requested_window: target,
         focused_window: Some(current),

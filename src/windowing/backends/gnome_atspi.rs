@@ -88,7 +88,7 @@ fn listing(windows: Vec<WindowInfo>, unanswered: usize) -> Result<Listing> {
 /// What to add to an answer that may miss windows.
 pub(crate) fn unanswered_note(apps: usize) -> Option<String> {
     (apps > 0).then(|| {
-        format!("{apps} running app(s) did not answer AT-SPI, so their windows are not listed")
+        format!("{apps} running app(s) did not answer AT-SPI completely, so some windows may be missing")
     })
 }
 

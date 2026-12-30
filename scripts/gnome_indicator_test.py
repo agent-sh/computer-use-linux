@@ -234,7 +234,10 @@ def run_private(directory):
                 self.assertEqual(self.acknowledgement(client), b'shown')
                 self.assertEqual(self.acknowledgement(client), b'shown')
                 self.assertEqual(self.count('hide'), 2, self.events)
-                self.assertEqual(self.count('show'), 1, self.events)
+                # This client holds no lock. The indicator can already be
+                # visible again when we read the second acknowledgement.
+                self.assertEqual([name for name, _ in self.events[:5]],
+                                 ['hide', 'reply', 'show', 'hide', 'reply'], self.events)
 
         def test_lock_without_begin_hides_until_the_last_capture_releases(self):
             with self.client() as first:

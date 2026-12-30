@@ -3096,7 +3096,7 @@ pub(crate) struct AccessibleWindow {
 #[derive(Debug, Default)]
 pub(crate) struct AppWindows {
     pub(crate) windows: Vec<AccessibleWindow>,
-    /// Apps that did not answer in time, so their windows are missing.
+    /// Apps with missing or incomplete replies.
     pub(crate) unanswered: usize,
 }
 
@@ -3115,33 +3115,33 @@ async fn list_app_windows_on(
 ) -> Result<AppWindows> {
     let mut remaining_reads = MAX_DISCOVERY_ROOTS;
     let registry = registry_batch(conn, MAX_DISCOVERY_ROOTS, &mut remaining_reads).await?;
-    if registry.incomplete {
-        return Err(anyhow!(
-            "AT-SPI registry exceeds the window discovery limit"
-        ));
-    }
-    let missing = registry.attempted - registry.items.len();
+    let missing = registry.attempted - registry.items.len() + usize::from(registry.incomplete);
     let apps = registry.items;
     let dbus = DBusProxy::new(conn.connection()).await.ok();
-    let answers: Vec<Option<Vec<AccessibleWindow>>> = stream::iter(apps)
+    let answers: Vec<AppWindows> = stream::iter(apps)
         .map(|app| {
             let dbus = dbus.as_ref();
             async move {
-                timeout(
-                    APP_WINDOWS_TIMEOUT,
-                    windows_of_app(conn, dbus, &app, except_pid),
-                )
-                .await
-                .ok()
-                .flatten()
+                let mut answer = AppWindows::default();
+                if !matches!(
+                    timeout(
+                        APP_WINDOWS_TIMEOUT,
+                        windows_of_app(conn, dbus, &app, except_pid, &mut answer),
+                    )
+                    .await,
+                    Ok(Some(()))
+                ) {
+                    answer.unanswered = 1;
+                }
+                answer
             }
         })
         .buffered(CHILD_READ_CONCURRENCY)
         .collect()
         .await;
     Ok(AppWindows {
-        unanswered: missing + answers.iter().filter(|answer| answer.is_none()).count(),
-        windows: answers.into_iter().flatten().flatten().collect(),
+        unanswered: missing + answers.iter().map(|a| a.unanswered).sum::<usize>(),
+        windows: answers.into_iter().flat_map(|a| a.windows).collect(),
     })
 }
 
@@ -3150,10 +3150,11 @@ async fn windows_of_app(
     dbus: Option<&DBusProxy<'_>>,
     app: &ObjectRefOwned,
     except_pid: Option<u32>,
-) -> Option<Vec<AccessibleWindow>> {
+    answer: &mut AppWindows,
+) -> Option<()> {
     let pid = object_ref_pid(dbus, app).await;
     if pid.is_some() && pid == except_pid {
-        return Some(Vec::new());
+        return Some(());
     }
     let root = open_accessible(conn, app).await.ok()?;
     let app_name = optional_string(root.name().await.ok());
@@ -3162,20 +3163,26 @@ async fn windows_of_app(
         .await
         .ok()?;
     if children.incomplete || children.items.len() != children.attempted {
-        return None;
+        answer.unanswered = 1;
     }
-    let mut windows = Vec::new();
+
     for child in children.items {
-        let proxy = open_accessible(conn, &child).await.ok()?;
+        let Ok(proxy) = open_accessible(conn, &child).await else {
+            answer.unanswered = 1;
+            continue;
+        };
         let role = role_name(&proxy).await;
         if role == UNKNOWN_ROLE {
-            return None;
+            answer.unanswered = 1;
         }
         if !is_window_role(&role) {
             continue;
         }
-        let states = proxy.get_state().await.ok()?;
-        windows.push(AccessibleWindow {
+        let Ok(states) = proxy.get_state().await else {
+            answer.unanswered = 1;
+            continue;
+        };
+        answer.windows.push(AccessibleWindow {
             object_ref: object_ref_id(&child),
             pid,
             app_name: app_name.clone(),
@@ -3184,7 +3191,7 @@ async fn windows_of_app(
             minimized: states.contains(atspi::State::Iconified),
         });
     }
-    Some(windows)
+    Some(())
 }
 
 /// Current extents of an AT-SPI object in its own window's coordinates.
@@ -5990,6 +5997,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_child_does_not_hide_other_windows_but_blocks_switching() {
+        let window = |name| FixtureWindow {
+            name,
+            active: false,
+            field: FieldFixture::default(),
+        };
+        let app = start_windows_fixture(vec![window("Closed"), window("Open")]).await;
+        app.remove_window(0).await;
+        let listed = list_app_windows_on(&app.conn, None).await.unwrap();
+        assert_eq!(listed.windows.len(), 1);
+        assert_eq!(listed.windows[0].title.as_deref(), Some("Open"));
+        assert_eq!(listed.unanswered, 1);
+    }
+
+    #[tokio::test]
     async fn counts_an_app_that_hangs_instead_of_dropping_it_in_silence() {
         let app = start_windows_fixture(vec![FixtureWindow {
             name: "Stuck",
@@ -6556,11 +6578,17 @@ pub(crate) mod insert_fixture {
     }
 
     impl RunningFields {
+        pub(crate) async fn remove_window(&self, index: usize) {
+            let server = self._peers[0].object_server();
+            let path = format!("/frame{index}");
+            assert!(server.remove::<FocusNode, _>(path.as_str()).await.unwrap());
+        }
+
         /// The window stays among the app's children but never says its role.
         pub(crate) async fn hang_window(&self, index: usize) {
             let server = self._peers[0].object_server();
             let path = format!("/frame{index}");
-            assert!(server.remove::<FocusNode, _>(path.as_str()).await.unwrap());
+            self.remove_window(index).await;
             server.at(path.as_str(), HungWindow).await.unwrap();
         }
     }
