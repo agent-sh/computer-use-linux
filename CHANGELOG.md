@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.80] - 2026-12-30
+
 ### Added
 
 - On GNOME Wayland without the Shell extension, `list_windows` and `focused_window` read AT-SPI instead of failing. The list has no positions, sizes or workspaces, and misses apps without accessibility support.
@@ -1467,7 +1469,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.79...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...HEAD
+[0.7.80]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.79...v0.7.80
 [0.7.79]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.78...v0.7.79
 [0.7.78]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.77...v0.7.78
 [0.7.77]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.76...v0.7.77
