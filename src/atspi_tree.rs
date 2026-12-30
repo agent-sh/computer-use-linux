@@ -2984,39 +2984,66 @@ pub(crate) async fn verify_object_ref_window(
             }
         }
 
+        if app_roots.is_empty() {
+            return ElementWindowMatch::Unverified;
+        }
+
         let mut windows = Vec::new();
         let mut labels = Vec::new();
         let mut remaining_children = MAX_DISCOVERY_CHILD_READS;
         for root in &app_roots {
+            if remaining_children == 0 {
+                return ElementWindowMatch::Unverified;
+            }
             let Ok(root_proxy) = open_accessible(&conn, root).await else {
-                continue;
+                return ElementWindowMatch::Unverified;
             };
             let Ok(batch) =
                 children_up_to(&root_proxy, MAX_DISCOVERY_ROOTS, &mut remaining_children).await
             else {
-                continue;
+                return ElementWindowMatch::Unverified;
             };
+            if batch.incomplete || batch.items.len() != batch.attempted {
+                return ElementWindowMatch::Unverified;
+            }
             for child in batch.items {
                 let Ok(proxy) = open_accessible(&conn, &child).await else {
-                    continue;
+                    return ElementWindowMatch::Unverified;
                 };
                 let role = role_name(&proxy).await;
+                if role == UNKNOWN_ROLE {
+                    return ElementWindowMatch::Unverified;
+                }
                 if !is_window_role(&role) {
                     continue;
                 }
-                let name = optional_string(proxy.name().await.ok());
+                let Ok(raw_name) = proxy.name().await else {
+                    return ElementWindowMatch::Unverified;
+                };
+                let name = optional_string(Some(raw_name));
                 labels.push((role, name));
                 windows.push(child);
             }
         }
 
+        let Some(elem_index) = windows.iter().position(|window| window == &elem_window_ref) else {
+            return ElementWindowMatch::Unverified;
+        };
+
         if windows.len() >= 2 {
             match matching_window(&labels, target_title) {
-                Some(matched) if windows[matched] == elem_window_ref => ElementWindowMatch::Matches,
-                Some(_) => ElementWindowMatch::Mismatch {
-                    element_window: elem_window_name,
-                    target_window: target_title.to_string(),
-                },
+                Some(matched) if matched == elem_index => ElementWindowMatch::Matches,
+                Some(matched) => {
+                    let keep = kept_beside_window(&labels, matched);
+                    if keep[elem_index] {
+                        ElementWindowMatch::Unverified
+                    } else {
+                        ElementWindowMatch::Mismatch {
+                            element_window: elem_window_name,
+                            target_window: target_title.to_string(),
+                        }
+                    }
+                }
                 None => ElementWindowMatch::Unverified,
             }
         } else if elem_window_name
@@ -3024,14 +3051,6 @@ pub(crate) async fn verify_object_ref_window(
             .is_some_and(|name| window_name_matches_title(name, target_title))
         {
             ElementWindowMatch::Matches
-        } else if elem_window_name
-            .as_deref()
-            .is_some_and(|name| !name.trim().is_empty())
-        {
-            ElementWindowMatch::Mismatch {
-                element_window: elem_window_name,
-                target_window: target_title.to_string(),
-            }
         } else {
             ElementWindowMatch::Unverified
         }

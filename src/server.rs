@@ -10602,9 +10602,10 @@ impl ComputerUseLinux {
     }
 
     /// Check whether `element_identifier` appears inside the latest narrowed
-    /// snapshot under its scoped window frame. Returns `Some(Ok(()))` if it
-    /// matches `target_window`, `Some(Err(other_window_id))` if it belongs to
-    /// another narrowed window of the same backend, or `None` if unestablished.
+    /// snapshot under its scoped window frame or a popup/dialog kept beside it.
+    /// Returns `Some(Ok(()))` if it matches `target_window`,
+    /// `Some(Err(other_window_id))` if it belongs to another narrowed window's
+    /// scoped frame on the same backend, or `None` if unestablished.
     fn cached_identifier_window_match(
         &self,
         element_identifier: &str,
@@ -10622,25 +10623,39 @@ impl ComputerUseLinux {
             .nodes
             .iter()
             .find(|node| node.object_ref == element_identifier)?;
+        if node.role == "application" {
+            return None;
+        }
         let mut ancestor = node;
+        let mut outermost_window: Option<&AccessibilityNode> = None;
         for _ in 0..snapshot.nodes.len() {
             if crate::atspi_tree::is_window_role(&ancestor.role) {
-                if ancestor.name.as_deref() == Some(scope) {
-                    return if snapshot_window == target_window {
-                        Some(Ok(()))
-                    } else {
-                        Some(Err(snapshot_window))
-                    };
-                }
-                return None;
+                outermost_window = Some(ancestor);
             }
-            let parent_index = ancestor.parent_index?;
-            ancestor = snapshot
+            let Some(parent_index) = ancestor.parent_index else {
+                break;
+            };
+            let Some(parent) = snapshot
                 .nodes
                 .iter()
-                .find(|candidate| candidate.index == parent_index)?;
+                .find(|candidate| candidate.index == parent_index)
+            else {
+                break;
+            };
+            ancestor = parent;
         }
-        None
+        if let Some(window_ancestor) = outermost_window {
+            if window_ancestor.name.as_deref() == Some(scope) {
+                return if snapshot_window == target_window {
+                    Some(Ok(()))
+                } else {
+                    Some(Err(snapshot_window))
+                };
+            }
+        }
+        // Any other non-application node in a narrowed snapshot comes from a
+        // popup, menu, dialog, or unnamed window kept beside the scoped frame.
+        (snapshot_window == target_window).then_some(Ok(()))
     }
 
     fn resolve_object_ref(
@@ -24445,6 +24460,10 @@ case "$mode" in
     printf '0x00000001 0 %s 0 0 100 100 other.Other host Window 1\n0x00000003 0 %s 0 0 100 100 other.Other host Window 3\n' "$fixture_pid" "$fixture_pid"
     exit 0
     ;;
+  single)
+    printf '0x00000001 0 %s 0 0 100 100 other.Other host Renamed Window 1\n' "$fixture_pid"
+    exit 0
+    ;;
   pidless) pid=0 ;;
   proxied)
     printf '0x00000009 0 999999 0 0 100 100 other.Other host Other app\n'
@@ -25241,6 +25260,202 @@ printf '0x00000007 0 %s 0 0 100 100 first.First host Target 7\n0x00000008 0 %s 0
                 .unwrap_or_default()
                 .contains("Window 1"),
             "set_value refusal should name the mismatched window: {bad_set_result}"
+        );
+
+        // Kept sibling popups (both a direct menu item and a Chromium-style
+        // window-role popup) from a narrowed Window 1 snapshot are accepted for
+        // window_id 1 and refused for window_id 3.
+        let popup_window_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_for_popup = Arc::clone(&popup_window_hits);
+        other
+            .object_server()
+            .at(
+                "/popup_window",
+                FixtureAccessible {
+                    name: String::new(),
+                    role: "window",
+                    children: vec![(name.clone(), "/popup_window_btn".try_into().unwrap())],
+                    has_action: false,
+                    application: Some((name.clone(), ROOT_PATH.try_into().unwrap())),
+                },
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .at(
+                "/popup_window_btn",
+                FixtureNestedAccessible {
+                    name: "Popup Window Button".to_string(),
+                    role: "push button",
+                    parent: (name.clone(), "/popup_window".try_into().unwrap()),
+                    application: (name.clone(), ROOT_PATH.try_into().unwrap()),
+                },
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .at(
+                "/popup_window_btn",
+                FixtureAction(Box::new(move || {
+                    hits_for_popup.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })),
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .interface::<_, FixtureAccessible>(ROOT_PATH)
+            .await
+            .unwrap()
+            .get_mut()
+            .await
+            .children = ["/window_1", "/window_3", "/popup", "/popup_window"]
+            .into_iter()
+            .map(|path| (name.clone(), path.try_into().unwrap()))
+            .collect();
+
+        let popup_window_btn_ref = format!("{name}/popup_window_btn");
+        assert_eq!(
+            crate::atspi_tree::verify_object_ref_window(&popup_window_btn_ref, "Window 1").await,
+            crate::atspi_tree::ElementWindowMatch::Unverified
+        );
+        let popup_ref = format!("{name}/popup");
+        for target_ref in [&popup_ref, &popup_window_btn_ref] {
+            std::fs::write(&windows_path, format!("action {}", std::process::id())).unwrap();
+            let observed_w1 = super::tests::app_state_value(
+                &server,
+                serde_json::json!({"window_id": 1, "include_screenshot": false}),
+            )
+            .await;
+            assert!(
+                observed_w1["accessibility_error"].is_null(),
+                "{observed_w1}"
+            );
+            let popup_ok: ActionParams = serde_json::from_value(serde_json::json!({
+                "element_identifier": target_ref,
+                "window_id": 1,
+            }))
+            .unwrap();
+            let popup_ok_result = server
+                .perform_action(Parameters(popup_ok))
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            assert_eq!(
+                popup_ok_result["ok"], true,
+                "kept popup {target_ref} from Window 1 snapshot must succeed for window_id 1: {popup_ok_result}"
+            );
+            std::fs::write(&windows_path, format!("action {}", std::process::id())).unwrap();
+            let observed_w1 = super::tests::app_state_value(
+                &server,
+                serde_json::json!({"window_id": 1, "include_screenshot": false}),
+            )
+            .await;
+            assert!(
+                observed_w1["accessibility_error"].is_null(),
+                "{observed_w1}"
+            );
+            let popup_other: ActionParams = serde_json::from_value(serde_json::json!({
+                "element_identifier": target_ref,
+                "window_id": 3,
+            }))
+            .unwrap();
+            let popup_other_result = server
+                .perform_action(Parameters(popup_other))
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            assert_eq!(
+                popup_other_result["ok"], false,
+                "kept popup {target_ref} from Window 1 snapshot must be refused for window_id 3: {popup_other_result}"
+            );
+        }
+        assert_eq!(
+            popup_window_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Single-window app whose AT-SPI window name differs from compositor
+        // title returns Unverified (not Mismatch) so single-window PID proves ownership.
+        other
+            .object_server()
+            .interface::<_, FixtureAccessible>(ROOT_PATH)
+            .await
+            .unwrap()
+            .get_mut()
+            .await
+            .children = vec![(name.clone(), "/window_1".try_into().unwrap())];
+        assert_eq!(
+            crate::atspi_tree::verify_object_ref_window(&btn_ref, "Renamed Window 1").await,
+            crate::atspi_tree::ElementWindowMatch::Unverified
+        );
+        std::fs::write(&windows_path, format!("single {}", std::process::id())).unwrap();
+        let renamed_ok: ActionParams = serde_json::from_value(serde_json::json!({
+            "element_identifier": btn_ref,
+            "window_id": 1,
+        }))
+        .unwrap();
+        let renamed_ok_result = server
+            .perform_action(Parameters(renamed_ok))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            renamed_ok_result["ok"], true,
+            "single-window app with renamed compositor title must succeed via PID: {renamed_ok_result}"
+        );
+        assert_eq!(button_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Unreadable sibling window must fail closed as Unverified instead of
+        // shrinking the window list and matching a substring title.
+        other
+            .object_server()
+            .at(
+                "/window_docs_settings",
+                FixtureAccessible {
+                    name: "Docs - Settings".to_string(),
+                    role: "frame",
+                    children: vec![(name.clone(), "/docs_settings_btn".try_into().unwrap())],
+                    has_action: false,
+                    application: Some((name.clone(), ROOT_PATH.try_into().unwrap())),
+                },
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .at(
+                "/docs_settings_btn",
+                FixtureNestedAccessible {
+                    name: "Settings Button".to_string(),
+                    role: "push button",
+                    parent: (name.clone(), "/window_docs_settings".try_into().unwrap()),
+                    application: (name.clone(), ROOT_PATH.try_into().unwrap()),
+                },
+            )
+            .await
+            .unwrap();
+        other
+            .object_server()
+            .interface::<_, FixtureAccessible>(ROOT_PATH)
+            .await
+            .unwrap()
+            .get_mut()
+            .await
+            .children = [
+            (name.clone(), "/missing_sibling".try_into().unwrap()),
+            (name.clone(), "/window_docs_settings".try_into().unwrap()),
+        ]
+        .into();
+        let docs_btn_ref = format!("{name}/docs_settings_btn");
+        assert_eq!(
+            crate::atspi_tree::verify_object_ref_window(&docs_btn_ref, "Docs").await,
+            crate::atspi_tree::ElementWindowMatch::Unverified
         );
     }
 }
