@@ -3583,7 +3583,7 @@ impl ComputerUseLinux {
         let target = params.window_target();
         let background = params.delivery == Some(KeyboardDelivery::Background);
         if !background {
-            let Json(output) = self.dispatch_drag(params).await;
+            let Json(output) = Box::pin(self.dispatch_drag(params)).await;
             return self
                 .finish_action_output(
                     output,
@@ -3626,7 +3626,7 @@ impl ComputerUseLinux {
                 match self.background_notice("drag", &reason, received) {
                     Some((output, notice)) => (output, Some(notice)),
                     None => {
-                        let Json(output) = self.dispatch_drag(params).await;
+                        let Json(output) = Box::pin(self.dispatch_drag(params)).await;
                         (output, Some(BackgroundReport::focused()))
                     }
                 }
@@ -3652,7 +3652,7 @@ impl ComputerUseLinux {
         let mut window_target = params.window_target();
         let mut input_focus = None;
         if let Some(target) = window_target.as_ref() {
-            let focus = match self.focus_target_for_input(target).await {
+            let focus = match Box::pin(self.focus_target_for_input(target)).await {
                 Ok(focus) => focus,
                 Err(message) => return Json(action_result("drag", Err(message), received)),
             };
@@ -3817,7 +3817,7 @@ impl ComputerUseLinux {
                 Ok(Some(session)) => {
                     // The portal dialog can take the focus.
                     if let Some(target) = window_target.as_ref() {
-                        input_focus = match self.focus_target_for_input(target).await {
+                        input_focus = match Box::pin(self.focus_target_for_input(target)).await {
                             Ok(focus) => focus,
                             Err(message) => {
                                 return Json(action_result("drag", Err(message), received));
@@ -9455,7 +9455,7 @@ impl ComputerUseLinux {
                 .as_ref()
                 .and_then(|window| window.pid)
                 .or(focus.requested_window.pid),
-            None => focused_window().await.ok().flatten()?.pid,
+            None => indicator_focus_pid(&focused_window().await.ok().flatten()?),
         }?;
         probe_focused_element(Some(pid)).await.ok()
     }
@@ -15402,6 +15402,15 @@ fn ensure_window_can_be_cropped(window: &WindowInfo) -> Result<()> {
     Ok(())
 }
 
+fn indicator_focus_pid(window: &WindowInfo) -> Option<u32> {
+    // AT-SPI can still report the previous app as active. Keep the indicator
+    // masked unless the compositor identifies the receiving window.
+    if window.backend == GNOME_ATSPI_BACKEND {
+        return None;
+    }
+    window.pid
+}
+
 /// Pins the focused window for portal keys that name no window.
 fn untargeted_portal_target(window: &WindowInfo) -> Result<WindowTarget> {
     if window.backend == GNOME_ATSPI_BACKEND {
@@ -18299,7 +18308,7 @@ case "$*" in *"-- 5001 1301"*) echo "xdotool: test failure" >&2; exit 1 ;; esac
                         .extend(target.as_object().unwrap().clone());
                     let params: DragParams = serde_json::from_value(params).unwrap();
                     async {
-                        let result = backend.drag(Parameters(params)).await.unwrap();
+                        let result = Box::pin(backend.drag(Parameters(params))).await.unwrap();
                         result.structured_content.unwrap()
                     }
                 };
@@ -27912,6 +27921,16 @@ mod node_target_scope_tests {
         assert!(owner(GNOME_ATSPI_BACKEND, target(None, None)).is_err());
         assert!(owner(GNOME_ATSPI_BACKEND, target(Some(7), Some(30))).is_err());
         assert!(owner(GNOME_SHELL_EXTENSION_BACKEND, target(Some(7), None)).is_err());
+    }
+
+    #[test]
+    fn atspi_focus_cannot_unmask_the_input_indicator() {
+        let mut window = pidless_window(20);
+        window.pid = Some(42);
+        window.focused = true;
+        assert_eq!(indicator_focus_pid(&window), Some(42));
+        window.backend = GNOME_ATSPI_BACKEND.to_string();
+        assert_eq!(indicator_focus_pid(&window), None);
     }
 
     #[test]
