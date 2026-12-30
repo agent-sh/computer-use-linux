@@ -4815,7 +4815,11 @@ impl ComputerUseLinux {
                 output.message =
                     "Action sent through wtype (Wayland virtual-keyboard protocol).".to_string();
                 if hyprland_argument_mode && mode == WtypeTextMode::Stdin {
-                    output.message.push_str(" AT-SPI could not classify the field; text was sent through stdin, limited to 100 Unicode characters per call.");
+                    if params.text.chars().any(char::is_control) {
+                        output.message.push_str(" Text contains control characters; text was sent through stdin, limited to 100 Unicode characters per call.");
+                    } else {
+                        output.message.push_str(" AT-SPI could not classify the field; text was sent through stdin, limited to 100 Unicode characters per call.");
+                    }
                 }
             }
             if output.ok && focus.is_some() {
@@ -15807,8 +15811,31 @@ async fn run_xdotool_with_timeout(
     args: &[String],
     command_timeout: Duration,
 ) -> XdotoolAttempt {
+    run_xdotool_with_input(program, args, None, command_timeout).await
+}
+
+async fn run_xdotool_with_stdin_timeout(
+    program: &Path,
+    args: &[String],
+    stdin: Vec<u8>,
+    command_timeout: Duration,
+) -> XdotoolAttempt {
+    run_xdotool_with_input(program, args, Some(stdin), command_timeout).await
+}
+
+async fn run_xdotool_with_input(
+    program: &Path,
+    args: &[String],
+    stdin: Option<Vec<u8>>,
+    command_timeout: Duration,
+) -> XdotoolAttempt {
     let mut command = TokioCommand::new(program);
     command.args(args);
+    command.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     command.kill_on_drop(true);
@@ -15817,16 +15844,27 @@ async fn run_xdotool_with_timeout(
     // A busy-file spawn error is transient, not "xdotool is unavailable"; do
     // not let it route input to the ydotool fallback.
     match crate::command_runner::spawn_retrying_busy(&mut command).await {
-        Ok(child) => XdotoolAttempt::Finished(
-            match crate::command_runner::output_child(child, "run xdotool", command_timeout)
-                .await
-                .map_err(|error| format!("{error:#}"))
-            {
+        Ok(child) => {
+            let output = match stdin {
+                Some(input) => {
+                    crate::command_runner::output_child_with_stdin(
+                        child,
+                        "run xdotool",
+                        command_timeout,
+                        input,
+                    )
+                    .await
+                }
+                None => {
+                    crate::command_runner::output_child(child, "run xdotool", command_timeout).await
+                }
+            };
+            XdotoolAttempt::Finished(match output.map_err(|error| format!("{error:#}")) {
                 Ok(output) if output.status.success() => Ok(output),
                 Ok(output) => Err(command_output_error("xdotool", output)),
                 Err(error) => Err(error),
-            },
-        ),
+            })
+        }
         Err(_) => XdotoolAttempt::Unavailable,
     }
 }
@@ -15882,8 +15920,15 @@ where
         .and_then(|result| result.map_err(|error| format!("{error:#}")));
     // Fold CRLF before the text is split, so no chunk ends inside one.
     let output = type_in_chunks(&fold_crlf(text), focus, |chunk| async move {
-        let args = xdotool_type_args_with_delay(&chunk, delay_ms);
-        match run_xdotool_with_timeout(program, &args, xdotool_type_timeout(&chunk, delay_ms)).await
+        let args = xdotool_type_args_with_delay(delay_ms);
+        let stdin = xdotool_type_stdin(&chunk);
+        match run_xdotool_with_stdin_timeout(
+            program,
+            &args,
+            stdin,
+            xdotool_type_timeout(&chunk, delay_ms),
+        )
+        .await
         {
             XdotoolAttempt::Unavailable => Ok(None),
             XdotoolAttempt::Finished(result) => result.map(Some),
@@ -16045,19 +16090,23 @@ async fn hyprland_wtype_delivery(
     text: &str,
     probe: impl Future<Output = Option<FocusProbe>>,
 ) -> std::result::Result<WtypeTextMode, String> {
+    let has_control = text.chars().any(char::is_control);
     let probe = timeout(WTYPE_FOCUS_TIMEOUT, probe).await.ok().flatten();
     if let Some(FocusProbe::Found(element)) = probe.as_ref() {
         match classify_wtype_field(element) {
             WtypeFieldKind::Password => return Err("Literal text was not sent: wtype argument mode is disabled for password fields. Use set_value on an editable field.".to_string()),
-            WtypeFieldKind::NonSecretText => return Ok(WtypeTextMode::Argument),
-            WtypeFieldKind::Ambiguous => {}
+            WtypeFieldKind::NonSecretText if !has_control => return Ok(WtypeTextMode::Argument),
+            WtypeFieldKind::NonSecretText | WtypeFieldKind::Ambiguous => {}
         }
     }
-    // Terminals and generic text roles remain ambiguous even with AT-SPI.
-    // Keep their stdin route, bounded to a single wtype batch so no mid-text
-    // keymap refresh is needed. Ambiguous text must never be exposed in argv.
+    // Terminals, generic text roles, and text with control characters (which
+    // can move focus into a password field mid-call) remain on the private
+    // stdin route, bounded to a single wtype batch so no mid-text keymap
+    // refresh is needed. Ambiguous text must never be exposed in argv.
     if text.chars().count() <= WTYPE_STDIN_MAX_CHARS {
         Ok(WtypeTextMode::Stdin)
+    } else if has_control {
+        Err(format!("Literal text was not sent: text containing control characters cannot use wtype argument mode. Hyprland's private stdin fallback accepts at most {WTYPE_STDIN_MAX_CHARS} Unicode characters per call to avoid keymap-refresh corruption. Send smaller calls or separate key presses with press_key."))
     } else {
         Err(format!("Literal text was not sent: the focused field could not be classified. Hyprland's private stdin fallback accepts at most {WTYPE_STDIN_MAX_CHARS} Unicode characters per call to avoid keymap-refresh corruption. Send smaller calls and verify each one, or enable the target's accessibility support."))
     }
@@ -16258,18 +16307,21 @@ fn xdotool_type_delay_ms() -> u64 {
         .unwrap_or(XDOTOOL_TYPE_DELAY_MS)
 }
 
-fn xdotool_type_args_with_delay(text: &str, delay_ms: u64) -> Vec<String> {
-    // XTEST maps LF to Linefeed, which editors ignore. CR maps to Return.
-    // Fold CRLF first so a Windows line ending still inserts one newline.
-    let text = text.replace("\r\n", "\n").replace('\n', "\r");
+fn xdotool_type_args_with_delay(delay_ms: u64) -> Vec<String> {
     vec![
         "type".to_string(),
         "--clearmodifiers".to_string(),
         "--delay".to_string(),
         delay_ms.to_string(),
-        "--".to_string(),
-        text,
+        "--file".to_string(),
+        "-".to_string(),
     ]
+}
+
+fn xdotool_type_stdin(text: &str) -> Vec<u8> {
+    // XTEST maps LF to Linefeed, which editors ignore. CR maps to Return.
+    // Fold CRLF first so a Windows line ending still inserts one newline.
+    text.replace("\r\n", "\n").replace('\n', "\r").into_bytes()
 }
 
 /// `xdotool type` spends about `delay_ms` per character, so long inputs need
@@ -16913,6 +16965,12 @@ mod tests {
 case "${0##*/}" in
   systemctl) exit 0 ;;
   gnome-screenshot) printf 'capture\n' >> "$CUL_POINTER_TEST_CAPTURE_LOG"; exit 1 ;;
+  xdotool)
+    if [ "$1" = type ]; then
+      text=$(cat)
+      printf '%s %s << %s\n' "${0##*/}" "$*" "$text" >> "$CUL_POINTER_TEST_LOG"
+      exit 0
+    fi ;;
   ydotool)
     case "$1" in help|--help) printf '%s\n' click mousemove type key debug; exit 0 ;; esac
     # Like ydotool, fail when no daemon socket exists.
@@ -17162,12 +17220,15 @@ else echo '_NET_ACTIVE_WINDOW: window id # 0x2'; fi
         let (first, rest) = FOCUS_RACE_TEXT.split_at(FOCUS_CHECK_CHARS);
         let typed = run_focus_race(&harness, "type_text", FIRST_FOCUS_CHECK + 1);
         assert_eq!(typed.lines().count(), 1, "{typed}");
-        assert!(typed.ends_with(&format!(" -- {first}\n")), "{typed}");
+        assert!(
+            typed.ends_with(&format!(" --file - << {first}\n")),
+            "{typed}"
+        );
 
         let typed = run_focus_race(&harness, "type_text", 99);
         let pieces: String = typed
             .lines()
-            .map(|line| line.split_once(" -- ").unwrap().1)
+            .map(|line| line.split_once(" --file - << ").unwrap().1)
             .collect();
         assert_eq!(pieces, format!("{first}{rest}"));
     }
@@ -22546,24 +22607,21 @@ esac
         // Issue #147: `--delay 0` delivers characters out of order on some X
         // servers. The default must stay non-zero.
         const { assert!(XDOTOOL_TYPE_DELAY_MS > 0) };
-        let text = "x".repeat(10_000);
-        let args = xdotool_type_args_with_delay(&text, XDOTOOL_TYPE_DELAY_MS);
+        let args = xdotool_type_args_with_delay(XDOTOOL_TYPE_DELAY_MS);
 
         assert_eq!(
-            &args[..5],
-            ["type", "--clearmodifiers", "--delay", "12", "--"]
+            args,
+            ["type", "--clearmodifiers", "--delay", "12", "--file", "-"]
         );
         assert_eq!(args[3], XDOTOOL_TYPE_DELAY_MS.to_string());
-        assert_eq!(args[5], text);
     }
 
     #[test]
     fn xdotool_type_uses_return_for_lf_and_crlf() {
-        let args = xdotool_type_args_with_delay("L1\nL2\r\nL3\r", 12);
-        assert_eq!(args[5], "L1\rL2\rL3\r");
+        assert_eq!(xdotool_type_stdin("L1\nL2\r\nL3\r"), b"L1\rL2\rL3\r");
         assert_eq!(
-            xdotool_type_args_with_delay("quotes '\" and literal \\n: שלום", 12)[5],
-            "quotes '\" and literal \\n: שלום"
+            xdotool_type_stdin("quotes '\" and literal \\n: שלום"),
+            "quotes '\" and literal \\n: שלום".as_bytes()
         );
     }
 
@@ -22624,7 +22682,7 @@ esac
     async fn unavailable_xdotool_uses_ydotool_fallback() {
         let result = run_xdotool_or_fallback(
             Path::new("/definitely/missing/xdotool"),
-            &xdotool_type_args_with_delay("text", XDOTOOL_TYPE_DELAY_MS),
+            &xdotool_type_args_with_delay(XDOTOOL_TYPE_DELAY_MS),
             || async {
                 TokioCommand::new("sh")
                     .args(["-c", "exit 0"])
@@ -22638,6 +22696,51 @@ esac
 
         assert_eq!(result.backend, KeyboardCommandBackend::Ydotool);
         assert!(result.output.status.success());
+    }
+
+    #[tokio::test]
+    async fn xdotool_type_passes_text_on_stdin_not_in_process_arguments() {
+        let dir = std::env::temp_dir().join(format!(
+            "computer-use-linux-xdotool-stdin-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).expect("create command test directory");
+        let xdotool = dir.join("xdotool");
+        let args_file = dir.join("args");
+        let stdin_file = dir.join("stdin");
+        publish_fake_executable(
+            &xdotool,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\n",
+                args_file.display(),
+                stdin_file.display()
+            ),
+        );
+
+        let (result, _) = run_xdotool_type_with_input_check(
+            &xdotool,
+            "dummy-secret\nline2",
+            12,
+            None,
+            || async { panic!("available xdotool must not fall back") },
+        )
+        .await
+        .expect("xdotool should succeed");
+
+        assert_eq!(result.backend, KeyboardCommandBackend::Xdotool);
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        let argv: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            argv,
+            ["type", "--clearmodifiers", "--delay", "12", "--file", "-"],
+            "typed text must not appear in process arguments: {argv:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&stdin_file).unwrap(),
+            "dummy-secret\rline2"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -22887,6 +22990,34 @@ esac
             WtypeTextMode::Stdin,
             "timeout must not reject all input"
         );
+    }
+
+    #[tokio::test]
+    async fn hyprland_wtype_routes_text_with_control_characters_to_stdin() {
+        let entry = || {
+            Some(FocusProbe::Found(FocusedElementSummary {
+                role: "entry".to_string(),
+                name: None,
+                editable: true,
+                states: vec!["focused".to_string(), "editable".to_string()],
+                is_terminal: false,
+            }))
+        };
+        for text in ["dummy-user\tdummy-password", "dummy-user\ndummy-password"] {
+            let mode = hyprland_wtype_delivery(text, async { entry() })
+                .await
+                .unwrap();
+            assert_eq!(mode, WtypeTextMode::Stdin, "{text:?}");
+        }
+        let long_with_tab = format!("a\t{}", "x".repeat(WTYPE_STDIN_MAX_CHARS));
+        let error = hyprland_wtype_delivery(&long_with_tab, async { entry() })
+            .await
+            .unwrap_err();
+        assert!(error.contains("100 Unicode characters"), "{error}");
+        let plain = hyprland_wtype_delivery("dummy-user", async { entry() })
+            .await
+            .unwrap();
+        assert_eq!(plain, WtypeTextMode::Argument);
     }
 
     #[test]
