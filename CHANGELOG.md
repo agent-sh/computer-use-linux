@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `get_app_state` and the other tree reads ask for a node's name, states, bounds, actions, value and text at the same time instead of one after another. The trees are the same; on GNOME 50.1 they took 25-37% less time.
+
 ## [0.7.82] - 2027-01-01
 
 ### Fixed

@@ -2901,22 +2901,47 @@ async fn read_node(
     // no extra wait.
     let (proxies, role) = tokio::join!(proxy.proxies(), role_number(proxy));
     let proxies = proxies.ok();
+    // None of these reads needs another's answer. One after another, they made
+    // a node wait for a dozen round trips.
+    let (
+        role,
+        name,
+        description,
+        child_count,
+        bounds,
+        states,
+        actions,
+        value,
+        text,
+        supports_editable_text,
+    ) = tokio::join!(
+        role_name_for(proxy, role),
+        proxy.name(),
+        proxy.description(),
+        proxy.child_count(),
+        bounds_from_proxies(proxies.as_ref(), proxy),
+        states_from_proxy(proxy),
+        actions_from_proxies(proxies.as_ref()),
+        value_from_proxies(proxies.as_ref()),
+        text_from_proxies(proxies.as_ref()),
+        supports_editable_text(proxies.as_ref()),
+    );
 
     AccessibilityNode {
         index,
         parent_index,
         depth,
         object_ref: object_ref_id(object_ref),
-        role: role_name_for(proxy, role).await,
-        name: optional_string(proxy.name().await.ok()),
-        description: optional_string(proxy.description().await.ok()),
-        child_count: proxy.child_count().await.unwrap_or_default(),
-        bounds: bounds_from_proxies(proxies.as_ref(), proxy).await,
-        states: states_from_proxy(proxy).await,
-        actions: actions_from_proxies(proxies.as_ref()).await,
-        value: value_from_proxies(proxies.as_ref()).await,
-        text: text_from_proxies(proxies.as_ref()).await,
-        supports_editable_text: supports_editable_text(proxies.as_ref()).await,
+        role,
+        name: optional_string(name.ok()),
+        description: optional_string(description.ok()),
+        child_count: child_count.unwrap_or_default(),
+        bounds,
+        states,
+        actions,
+        value,
+        text,
+        supports_editable_text,
     }
 }
 
