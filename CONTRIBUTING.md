@@ -97,6 +97,13 @@ which also gates release artifacts. To run it locally after building the binary:
 The tree scope fixture requires Xvfb, openbox, wmctrl, `dbus-run-session`,
 at-spi2-core and GTK 4 PyGObject.
 
+The GTK 4 click regression starts its own Xvfb display and private D-Bus
+session. It needs `dbus-run-session`, at-spi2-core and GTK 4 PyGObject:
+
+```bash
+/usr/bin/python3 scripts/gtk4_click_settle_test.py target/debug/computer-use-linux
+```
+
 The X11 fixture requires Xvfb, xdotool, bubblewrap, strace, `dbus-run-session`
 and GTK 3 PyGObject (`python3-gi` and `gir1.2-gtk-3.0` on Debian/Ubuntu).
 It uses two private displays and a private D-Bus session, hides uinput, and

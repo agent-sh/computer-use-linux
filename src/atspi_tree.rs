@@ -136,6 +136,12 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPSHOT_HARD_GRACE: Duration = Duration::from_secs(2);
 const MAX_ACTIONS_PER_OBJECT: i32 = 64;
 const ACTION_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A GTK 4 button answers DoAction at once, but emits `clicked` only when its
+/// `ACTIVATE_TIMEOUT` of 250 ms ends. Input sent before that overtakes the
+/// click, and a second click on the button is dropped.
+const GTK4_BUTTON_SETTLE: Duration = Duration::from_millis(300);
+/// Longest wait for the role and toolkit that tell such a button.
+const SETTLE_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_DISCOVERY_ROOTS: usize = 256;
 const ROOT_MATCH_CHILD_LIMIT: usize = 8;
 const MAX_DISCOVERY_CHILD_READS: usize = MAX_DISCOVERY_ROOTS * ROOT_MATCH_CHILD_LIMIT;
@@ -1419,7 +1425,7 @@ async fn perform_action_inner(
     name_only: bool,
 ) -> Result<ActionInvocation> {
     let object_ref = object_ref_from_id(object_ref_id)?;
-    let (action, action_index, action_name) = timeout(ACTION_QUERY_TIMEOUT, async {
+    let (action, action_index, action_name, settle) = timeout(ACTION_QUERY_TIMEOUT, async {
         let conn = connect().await?;
         let proxy = open_accessible(&conn, &object_ref)
             .await
@@ -1439,7 +1445,9 @@ async fn perform_action_inner(
         let action_name = actions
             .get(action_index as usize)
             .map(|action| action.name.clone());
-        Ok::<_, anyhow::Error>((action, action_index, action_name))
+        // Read before the action, which may close the window.
+        let settle = action_settle(&proxy).await;
+        Ok::<_, anyhow::Error>((action, action_index, action_name, settle))
     })
     .await
     .context("AT-SPI action revalidation exceeded its 5-second deadline")??;
@@ -1448,12 +1456,50 @@ async fn perform_action_inner(
         .do_action(action_index)
         .await
         .with_context(|| format!("failed to invoke AT-SPI action {action_index}"))?;
+    if ok && !settle.is_zero() {
+        sleep(settle).await;
+    }
 
     Ok(ActionInvocation {
         action_index,
         action_name,
         ok,
     })
+}
+
+/// How long an element goes on handling an action after it answered DoAction.
+/// Zero when the role or the toolkit cannot be read.
+async fn action_settle(proxy: &AccessibleProxy<'_>) -> Duration {
+    let deadline = Instant::now() + SETTLE_QUERY_TIMEOUT;
+    let Ok(Ok(role)) = timeout_at(deadline, proxy.get_role()).await else {
+        return Duration::ZERO;
+    };
+    if !is_button_role(role) {
+        return Duration::ZERO;
+    }
+    let Some(application) = application_proxy(proxy, deadline).await else {
+        return Duration::ZERO;
+    };
+    let toolkit = timeout_at(deadline, async {
+        Some((
+            application.toolkit_name().await.ok()?,
+            application.version().await.ok()?,
+        ))
+    });
+    match toolkit.await {
+        Ok(Some((name, version))) if is_gtk4(&name, &version) => GTK4_BUTTON_SETTLE,
+        _ => Duration::ZERO,
+    }
+}
+
+/// Roles of `GtkButton` and the widgets derived from it. A `GtkLinkButton` is a
+/// link.
+fn is_button_role(role: Role) -> bool {
+    matches!(role, Role::Button | Role::ToggleButton | Role::Link)
+}
+
+fn is_gtk4(toolkit: &str, version: &str) -> bool {
+    toolkit.trim().eq_ignore_ascii_case("gtk") && version.trim().split('.').next() == Some("4")
 }
 
 pub async fn set_element_value(object_ref_id: &str, value: &str) -> Result<ValueSetInvocation> {
@@ -2065,9 +2111,18 @@ async fn insert_text_length(
     }
 }
 
-/// `ToolkitName` of the element's application: its `GetApplication` root, or
-/// else the root on the element's own connection.
+/// `ToolkitName` of the element's application.
 async fn toolkit_name(proxy: &AccessibleProxy<'_>, deadline: Instant) -> Option<String> {
+    let app = application_proxy(proxy, deadline).await?;
+    timeout_at(deadline, app.toolkit_name()).await.ok()?.ok()
+}
+
+/// The element's application: its `GetApplication` root, or else the root on
+/// the element's own connection.
+async fn application_proxy<'a>(
+    proxy: &AccessibleProxy<'a>,
+    deadline: Instant,
+) -> Option<atspi::proxy::application::ApplicationProxy<'a>> {
     let connection = proxy.inner().connection();
     let application = timeout_at(deadline, proxy.get_application())
         .await
@@ -2084,7 +2139,7 @@ async fn toolkit_name(proxy: &AccessibleProxy<'_>, deadline: Instant) -> Option<
             "/org/a11y/atspi/accessible/root".to_string(),
         ),
     };
-    let app = atspi::proxy::application::ApplicationProxy::builder(connection)
+    atspi::proxy::application::ApplicationProxy::builder(connection)
         .destination(name)
         .ok()?
         .path(path)
@@ -2092,8 +2147,7 @@ async fn toolkit_name(proxy: &AccessibleProxy<'_>, deadline: Instant) -> Option<
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await
-        .ok()?;
-    timeout_at(deadline, app.toolkit_name()).await.ok()?.ok()
+        .ok()
 }
 
 async fn insert_text_with_proxies(
@@ -4871,6 +4925,20 @@ mod tests {
         assert_eq!(actions[0].keybinding, "Return");
         assert_eq!(select_named_action_index(&actions, "click").unwrap(), 0);
         assert!(action.do_action(0).await.unwrap());
+    }
+
+    #[test]
+    fn only_gtk4_buttons_settle_after_an_action() {
+        assert!(is_gtk4("GTK", "4.24.1"));
+        for (toolkit, version) in [("gtk", "3.24.50"), ("Qt", "4.8"), ("GTK", ""), ("", "4.0")] {
+            assert!(!is_gtk4(toolkit, version), "{toolkit} {version}");
+        }
+        for role in [Role::Button, Role::ToggleButton, Role::Link] {
+            assert!(is_button_role(role));
+        }
+        for role in [Role::MenuItem, Role::Entry, Role::ListItem] {
+            assert!(!is_button_role(role));
+        }
     }
 
     #[tokio::test]
