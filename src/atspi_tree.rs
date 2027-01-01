@@ -1425,7 +1425,7 @@ async fn perform_action_inner(
     name_only: bool,
 ) -> Result<ActionInvocation> {
     let object_ref = object_ref_from_id(object_ref_id)?;
-    let (action, action_index, action_name, settle) = timeout(ACTION_QUERY_TIMEOUT, async {
+    let (proxy, action, action_index, action_name) = timeout(ACTION_QUERY_TIMEOUT, async {
         let conn = connect().await?;
         let proxy = open_accessible(&conn, &object_ref)
             .await
@@ -1445,12 +1445,13 @@ async fn perform_action_inner(
         let action_name = actions
             .get(action_index as usize)
             .map(|action| action.name.clone());
-        // Read before the action, which may close the window.
-        let settle = action_settle(&proxy).await;
-        Ok::<_, anyhow::Error>((action, action_index, action_name, settle))
+        Ok::<_, anyhow::Error>((proxy, action, action_index, action_name))
     })
     .await
     .context("AT-SPI action revalidation exceeded its 5-second deadline")??;
+    // Read before the action, which may close the window, and on its own deadline:
+    // a failed read must not stop the action.
+    let settle = action_settle(&proxy).await;
     // Only time out the reads: once DoAction is sent, it may already have acted.
     let ok = action
         .do_action(action_index)
@@ -1492,10 +1493,14 @@ async fn action_settle(proxy: &AccessibleProxy<'_>) -> Duration {
     }
 }
 
-/// Roles of `GtkButton` and the widgets derived from it. A `GtkLinkButton` is a
-/// link.
+/// Roles that a `GtkButton` or a widget derived from it can have. A
+/// `GtkLinkButton` is a link. The toggle buttons of a `GtkStackSwitcher` or an
+/// `AdwViewSwitcher` are page tabs, those of an `AdwToggleGroup` radio buttons.
 fn is_button_role(role: Role) -> bool {
-    matches!(role, Role::Button | Role::ToggleButton | Role::Link)
+    matches!(
+        role,
+        Role::Button | Role::ToggleButton | Role::Link | Role::PageTab | Role::RadioButton
+    )
 }
 
 fn is_gtk4(toolkit: &str, version: &str) -> bool {
@@ -4933,7 +4938,13 @@ mod tests {
         for (toolkit, version) in [("gtk", "3.24.50"), ("Qt", "4.8"), ("GTK", ""), ("", "4.0")] {
             assert!(!is_gtk4(toolkit, version), "{toolkit} {version}");
         }
-        for role in [Role::Button, Role::ToggleButton, Role::Link] {
+        for role in [
+            Role::Button,
+            Role::ToggleButton,
+            Role::Link,
+            Role::PageTab,
+            Role::RadioButton,
+        ] {
             assert!(is_button_role(role));
         }
         for role in [Role::MenuItem, Role::Entry, Role::ListItem] {

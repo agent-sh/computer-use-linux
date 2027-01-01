@@ -19,6 +19,14 @@ import time
 from semantic_click_test import payload, rpc
 from socket_fixture import INDICATOR_SOCKET, private_bus_config, socket_tempdir
 
+# Each event with the two elements to click for it, one right after the other.
+CASES = (
+    ('BUTTON', 'BUTTON_TEST', 'BUTTON_TEST'),
+    ('TOGGLE', 'TOGGLE_TEST', 'TOGGLE_TEST'),
+    ('RADIO', 'RADIO_TEST', 'RADIO_TEST'),
+    ('TAB', 'TAB_TWO_TEST', 'TAB_ONE_TEST'),
+)
+NAMES = {name for _, *names in CASES for name in names}
 REGISTRIES = ('/usr/libexec/at-spi2-registryd', '/usr/lib/at-spi2-core/at-spi2-registryd')
 APP = '''import gi
 gi.require_version("Gtk", "4.0")
@@ -32,7 +40,15 @@ def activate(app):
     button.connect("clicked", lambda *_: log("BUTTON"))
     toggle = Gtk.ToggleButton(label="TOGGLE_TEST")
     toggle.connect("toggled", lambda *_: log("TOGGLE"))
-    for child in (button, toggle):
+    # Toggle groups give their toggle buttons the radio role.
+    radio = Gtk.ToggleButton(label="RADIO_TEST", accessible_role=Gtk.AccessibleRole.RADIO)
+    radio.connect("toggled", lambda *_: log("RADIO"))
+    stack = Gtk.Stack()
+    for name in ("TAB_ONE_TEST", "TAB_TWO_TEST"):
+        stack.add_titled(Gtk.Label(label="page"), name, name)
+    stack.connect("notify::visible-child", lambda *_: log("TAB"))
+    tabs = Gtk.StackSwitcher(stack=stack)
+    for child in (button, toggle, radio, tabs, stack):
         box.append(child)
     window.set_child(box)
     window.present()
@@ -97,7 +113,7 @@ def check(binary):
         time.sleep(.5)
     ids = iter(range(1, 1000))
     failures = []
-    with tempfile.TemporaryFile(mode='w+') as evidence:
+    with tempfile.TemporaryFile() as evidence:
         app = subprocess.Popen(['/usr/bin/python3', '-c', APP], stdout=evidence)
         mcp = subprocess.Popen([binary, 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -106,8 +122,8 @@ def check(binary):
                                      'params': {'name': name, 'arguments': arguments}}))
 
         def events():
-            evidence.seek(0)
-            return evidence.read().split()
+            # The app writes through the same file offset, so never move it.
+            return os.pread(evidence.fileno(), 65536, 0).decode().split()
 
         try:
             rpc(mcp, {'jsonrpc': '2.0', 'id': next(ids), 'method': 'initialize', 'params': {
@@ -118,18 +134,18 @@ def check(binary):
             for _ in range(50):
                 state = call('get_app_state', pid=app.pid, include_screenshot=False)
                 index = {n.get('name'): n['index'] for n in state['accessibility_tree']
-                         if n.get('name', '').endswith('_TEST') and n['role'] != 'label'}
-                if len(index) == 2:
+                         if n.get('name') in NAMES and 'click' in (n.get('actions') or [])}
+                if len(index) == len(NAMES):
                     break
                 time.sleep(.2)
-            assert len(index) == 2, state
+            assert len(index) == len(NAMES), state
             for tool in ('click', 'perform_action'):
-                for name, event in (('BUTTON_TEST', 'BUTTON'), ('TOGGLE_TEST', 'TOGGLE')):
+                for event, *names in CASES:
                     before = events().count(event)
                     started = time.monotonic()
                     # Two in a row, as in a run_batch.
                     counts = []
-                    for _ in range(2):
+                    for name in names:
                         result = call(tool, element_index=index[name])
                         assert result['ok'], result
                         counts.append(events().count(event) - before)
