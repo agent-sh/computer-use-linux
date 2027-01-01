@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.83] - 2027-01-01
+
 ### Changed
 
-- `get_app_state` and the other tree reads ask for a node's name, states, bounds, actions, value and text at the same time instead of one after another. The trees are the same; on GNOME 50.1 they took 25-37% less time.
+- `get_app_state` and other accessibility tree reads now request independent details of each node concurrently. Traversal order and node limits stay the same (#635).
 
 ## [0.7.82] - 2027-01-01
 
@@ -1487,7 +1489,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.82...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.83...HEAD
+[0.7.83]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.82...v0.7.83
 [0.7.82]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.81...v0.7.82
 [0.7.81]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...v0.7.81
 [0.7.80]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.79...v0.7.80
