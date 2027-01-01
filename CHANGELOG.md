@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.82] - 2027-01-01
+
 ### Fixed
 
 - Repeating `setup-window-targeting` leaves unchanged GNOME extension files untouched. Rewriting the active script could disable window targeting until the next login (#630).
@@ -1481,7 +1483,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.81...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.82...HEAD
+[0.7.82]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.81...v0.7.82
 [0.7.81]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...v0.7.81
 [0.7.80]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.79...v0.7.80
 [0.7.79]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.78...v0.7.79
