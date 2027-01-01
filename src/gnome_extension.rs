@@ -174,27 +174,28 @@ fn write_extension_files(extension_dir: &Path) -> Result<ExtensionWriteReport, S
     let extension_js = render_extension_asset(EXTENSION_JS);
     let installed_metadata = fs::read_to_string(extension_dir.join("metadata.json")).ok();
     let metadata_changed = installed_metadata.as_deref() != Some(metadata_json.as_str());
-    let changed_files = file_content_changed(&extension_dir.join("extension.js"), &extension_js)
+    let script_changed = file_content_changed(&extension_dir.join("extension.js"), &extension_js);
+    let changed_files = script_changed
         || (metadata_changed
             && installed_metadata
                 .as_deref()
                 .is_none_or(|installed| metadata_needs_reload(installed, &metadata_json)));
     let display_metadata_changed = metadata_changed && !changed_files;
 
-    fs::write(extension_dir.join("metadata.json"), metadata_json).map_err(|error| {
-        format!(
-            "failed to write {}: {error}",
-            extension_dir.join("metadata.json").display()
-        )
-    })?;
-    fs::write(extension_dir.join("extension.js"), extension_js).map_err(|error| {
-        format!(
-            "failed to write {}: {error}",
-            extension_dir.join("extension.js").display()
-        )
-    })?;
+    // GNOME Shell watches these files and may unload an active extension
+    // even when a write leaves its contents unchanged.
+    for (name, contents, changed) in [
+        ("metadata.json", metadata_json, metadata_changed),
+        ("extension.js", extension_js, script_changed),
+    ] {
+        if changed {
+            let path = extension_dir.join(name);
+            fs::write(&path, contents)
+                .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        }
+    }
     Ok(ExtensionWriteReport {
-        wrote_files: true,
+        wrote_files: metadata_changed || script_changed,
         changed_files,
         display_metadata_changed,
     })
@@ -572,8 +573,21 @@ mod tests {
         assert!(first.wrote_files);
         assert!(first.changed_files);
 
+        let paths = ["metadata.json", "extension.js"].map(|name| extension_dir.0.join(name));
+        for path in &paths {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        }
         let second = write_extension_files(&extension_dir.0).unwrap();
-        assert!(second.wrote_files);
+        for path in &paths {
+            assert_eq!(
+                fs::metadata(path).unwrap().modified().unwrap(),
+                std::time::UNIX_EPOCH
+            );
+        }
+        assert!(!second.wrote_files);
         assert!(!second.changed_files);
 
         fs::write(extension_dir.0.join("extension.js"), "// stale extension").unwrap();
@@ -581,6 +595,10 @@ mod tests {
         assert!(third.wrote_files);
         assert!(third.changed_files);
         assert!(!third.display_metadata_changed);
+        assert_eq!(
+            fs::metadata(&paths[0]).unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH
+        );
     }
 
     #[test]

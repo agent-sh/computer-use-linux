@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Repeating `setup-window-targeting` leaves unchanged GNOME extension files untouched. Rewriting the active script could disable window targeting until the next login (#630).
 - `click` by element and `perform_action` on a GTK 4 button, including the tabs of a stack switcher and the toggles of a toggle group, return after the button has handled the click. GTK 4 answers the accessibility action at once and emits `clicked` 250 ms later, so the next key or text overtook the click, and a second click on the same button in that time was dropped, both with `ok: true`. In GNOME Calculator, a click on `7` followed by the text `*6` gave `×67`. Such an action now takes 0.3 seconds longer. Other toolkits and roles are not delayed.
 
 ## [0.7.81] - 2026-12-31

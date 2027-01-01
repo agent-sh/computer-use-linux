@@ -258,7 +258,17 @@ async fn reload_is_required_only_for_changes_gnome_shell_runs() {
         }),
         EXTENSION_JS,
     );
+    let script = display_only.installed.join("extension.js");
+    fs::File::open(&script)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     let report = display_only.setup(address).await;
+    assert_eq!(
+        fs::metadata(script).unwrap().modified().unwrap(),
+        std::time::UNIX_EPOCH
+    );
+    assert_eq!(report["wrote_files"], true, "{report:#}");
     assert_eq!(
         report["windows_error"],
         serde_json::Value::Null,
@@ -277,6 +287,7 @@ async fn reload_is_required_only_for_changes_gnome_shell_runs() {
     for data_home in [DataHome::Set, DataHome::Empty] {
         let up_to_date = Home::with_installed("current", data_home, METADATA_JSON, EXTENSION_JS);
         let report = up_to_date.setup(address).await;
+        assert_eq!(report["wrote_files"], false, "{report:#}");
         assert_eq!(report["requires_shell_reload"], false, "{report:#}");
         assert_eq!(
             report["message"],
