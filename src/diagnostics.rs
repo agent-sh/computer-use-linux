@@ -705,15 +705,16 @@ fn desktop_env_hydration_updates_with_explicit(
     source_env: &HashMap<String, String>,
 ) -> Vec<(&'static str, String)> {
     // A nested X11 desktop can share a user manager with a Wayland host.
-    // Preserve its complete process-local session instead of grafting the
-    // host's Wayland display or compositor sockets onto it.
-    let preserve_native_x11 = explicit_env
+    // Preserve its complete session (whether explicit or hydrated from a closer
+    // ancestor) instead of grafting an outer Wayland host's display or
+    // compositor sockets onto it.
+    let preserve_native_x11 = current_env
         .get("XDG_SESSION_TYPE")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("x11"))
-        && explicit_env
+        && current_env
             .get("DISPLAY")
             .is_some_and(|value| !value.trim().is_empty())
-        && explicit_env
+        && current_env
             .get("WAYLAND_DISPLAY")
             .is_none_or(|value| value.trim().is_empty());
 
@@ -2509,6 +2510,56 @@ pub(crate) mod tests {
         assert!(updates
             .iter()
             .any(|(key, value)| *key == "NIRI_SOCKET" && value == "/run/user/1000/niri.sock"));
+    }
+
+    #[test]
+    fn desktop_env_hydration_preserves_hydrated_native_x11_against_outer_wayland_host() {
+        let explicit_env = HashMap::new();
+        let mut current_env = HashMap::new();
+        let nested_x11_ancestor = HashMap::from([
+            ("DISPLAY".to_string(), ":90".to_string()),
+            ("XDG_SESSION_TYPE".to_string(), "x11".to_string()),
+        ]);
+        let outer_wayland_systemd = HashMap::from([
+            ("WAYLAND_DISPLAY".to_string(), "wayland-0".to_string()),
+            (
+                "HYPRLAND_INSTANCE_SIGNATURE".to_string(),
+                "host_hypr".to_string(),
+            ),
+            (
+                "NIRI_SOCKET".to_string(),
+                "/run/user/1000/niri.sock".to_string(),
+            ),
+            (
+                "UMBRIEL_SOCKET".to_string(),
+                "/run/user/1000/umbriel.sock".to_string(),
+            ),
+        ]);
+
+        for (key, value) in desktop_env_hydration_updates_with_explicit(
+            &explicit_env,
+            &current_env,
+            &nested_x11_ancestor,
+        ) {
+            current_env.insert(key.to_string(), value);
+        }
+        let updates = desktop_env_hydration_updates_with_explicit(
+            &explicit_env,
+            &current_env,
+            &outer_wayland_systemd,
+        );
+
+        for wayland_key in [
+            "WAYLAND_DISPLAY",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "NIRI_SOCKET",
+            "UMBRIEL_SOCKET",
+        ] {
+            assert!(
+                !updates.iter().any(|(key, _)| *key == wayland_key),
+                "unexpected Wayland hydration {wayland_key}: {updates:?}"
+            );
+        }
     }
 
     #[test]
