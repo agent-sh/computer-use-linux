@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.84] - 2027-01-02
+
 ### Changed
 
 - The bundled `computer-use-linux` skill now opens its procedure with a five-step control loop covering pre-action scoping, semantic targeting, same-turn verification, consequential-action confirmation, and avoiding blind retries (#638). Thanks to [@kmaba](https://github.com/kmaba).
@@ -1497,7 +1499,8 @@ Wayland first; X11 best effort through AT-SPI and ydotool. Validated against GNO
   status, extension status, ydotool socket readiness, and portal coverage in
   a single JSON document.
 
-[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.83...HEAD
+[Unreleased]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.84...HEAD
+[0.7.84]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.83...v0.7.84
 [0.7.83]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.82...v0.7.83
 [0.7.82]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.81...v0.7.82
 [0.7.81]: https://github.com/agent-sh/computer-use-linux/compare/v0.7.80...v0.7.81
