@@ -538,23 +538,35 @@ fn capability_map_with_portal_keyboard(
     }
 }
 
+#[derive(Default)]
+struct HydrationState {
+    cached_env: Option<HashMap<String, String>>,
+    hydrated_values: HashMap<&'static str, String>,
+}
+
 pub fn hydrate_session_bus_env() {
-    static HYDRATED_ENV: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
-    let mut hydrated = HYDRATED_ENV
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    static STATE: Mutex<Option<HydrationState>> = Mutex::new(None);
+    let mut guard = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let state = guard.get_or_insert_with(HydrationState::default);
     let current = desktop_environment();
-    if hydrated.as_ref() == Some(&current) {
+    if state.cached_env.as_ref() == Some(&current) {
         return;
     }
+    state
+        .hydrated_values
+        .retain(|key, value| env_var(key).as_ref() == Some(value));
+    let explicit_env = explicit_desktop_environment(&state.hydrated_values);
     hydrate_common_command_path();
-    hydrate_desktop_env_from_process_tree();
-    let systemd_discovery_succeeded = hydrate_desktop_env_from_systemd_user();
+    hydrate_desktop_env_from_process_tree(&explicit_env, &mut state.hydrated_values);
+    let systemd_discovery_succeeded =
+        hydrate_desktop_env_from_systemd_user(&explicit_env, &mut state.hydrated_values);
 
     if env_var("XDG_RUNTIME_DIR").is_none() {
         if let Some(runtime) = xdg_runtime_dir() {
             if runtime.exists() {
-                env::set_var("XDG_RUNTIME_DIR", runtime);
+                let value = runtime.to_string_lossy().into_owned();
+                env::set_var("XDG_RUNTIME_DIR", &value);
+                state.hydrated_values.insert("XDG_RUNTIME_DIR", value);
             }
         }
     }
@@ -563,10 +575,11 @@ pub fn hydrate_session_bus_env() {
         if let Some(runtime) = xdg_runtime_dir() {
             let bus = runtime.join("bus");
             if bus.exists() {
-                env::set_var(
-                    "DBUS_SESSION_BUS_ADDRESS",
-                    format!("unix:path={}", bus.display()),
-                );
+                let value = format!("unix:path={}", bus.display());
+                env::set_var("DBUS_SESSION_BUS_ADDRESS", &value);
+                state
+                    .hydrated_values
+                    .insert("DBUS_SESSION_BUS_ADDRESS", value);
             }
         }
     }
@@ -578,8 +591,20 @@ pub fn hydrate_session_bus_env() {
         && current.contains_key("XDG_SESSION_TYPE")
         && process_env_has_graphical_display(&current)
     {
-        *hydrated = Some(current);
+        state.cached_env = Some(current);
     }
+}
+
+fn explicit_desktop_environment(
+    hydrated_values: &HashMap<&'static str, String>,
+) -> HashMap<String, String> {
+    DESKTOP_ENV_KEYS
+        .iter()
+        .filter_map(|key| {
+            let value = env_var(key)?;
+            (hydrated_values.get(key) != Some(&value)).then(|| ((*key).to_string(), value))
+        })
+        .collect()
 }
 
 fn desktop_environment() -> HashMap<String, String> {
@@ -611,9 +636,12 @@ fn hydrate_common_command_path() {
     }
 }
 
-fn hydrate_desktop_env_from_process_tree() {
+fn hydrate_desktop_env_from_process_tree(
+    explicit_env: &HashMap<String, String>,
+    hydrated_values: &mut HashMap<&'static str, String>,
+) {
     for process_env in desktop_process_environments() {
-        hydrate_desktop_env_from_map(&process_env);
+        hydrate_desktop_env_from_map(explicit_env, &process_env, hydrated_values);
 
         if DESKTOP_ENV_KEYS.iter().all(|key| env_var(key).is_some()) {
             break;
@@ -621,7 +649,10 @@ fn hydrate_desktop_env_from_process_tree() {
     }
 }
 
-fn hydrate_desktop_env_from_systemd_user() -> bool {
+fn hydrate_desktop_env_from_systemd_user(
+    explicit_env: &HashMap<String, String>,
+    hydrated_values: &mut HashMap<&'static str, String>,
+) -> bool {
     let mut command = Command::new("systemctl");
     command.args(["--user", "show-environment"]);
     let Ok(output) =
@@ -633,17 +664,24 @@ fn hydrate_desktop_env_from_systemd_user() -> bool {
         return false;
     }
     let env_map = parse_line_environment(&output.stdout);
-    hydrate_desktop_env_from_map(&env_map);
+    hydrate_desktop_env_from_map(explicit_env, &env_map, hydrated_values);
     true
 }
 
-fn hydrate_desktop_env_from_map(process_env: &HashMap<String, String>) {
+fn hydrate_desktop_env_from_map(
+    explicit_env: &HashMap<String, String>,
+    process_env: &HashMap<String, String>,
+    hydrated_values: &mut HashMap<&'static str, String>,
+) {
     let current_env = DESKTOP_ENV_KEYS
         .iter()
         .filter_map(|key| env_var(key).map(|value| ((*key).to_string(), value)))
         .collect();
-    for (key, value) in desktop_env_hydration_updates(&current_env, process_env) {
-        env::set_var(key, value);
+    for (key, value) in
+        desktop_env_hydration_updates_with_explicit(explicit_env, &current_env, process_env)
+    {
+        env::set_var(key, &value);
+        hydrated_values.insert(key, value);
     }
 }
 
@@ -653,28 +691,39 @@ fn desktop_tokens_contain(value: &str, expected: &str) -> bool {
         .any(|token| token.trim().eq_ignore_ascii_case(expected))
 }
 
+#[cfg(test)]
 fn desktop_env_hydration_updates(
+    current_env: &HashMap<String, String>,
+    source_env: &HashMap<String, String>,
+) -> Vec<(&'static str, String)> {
+    desktop_env_hydration_updates_with_explicit(current_env, current_env, source_env)
+}
+
+fn desktop_env_hydration_updates_with_explicit(
+    explicit_env: &HashMap<String, String>,
     current_env: &HashMap<String, String>,
     source_env: &HashMap<String, String>,
 ) -> Vec<(&'static str, String)> {
     // A nested X11 desktop can share a user manager with a Wayland host.
     // Preserve its complete process-local session instead of grafting the
     // host's Wayland display or compositor sockets onto it.
-    let preserve_native_x11 = current_env
+    let preserve_native_x11 = explicit_env
         .get("XDG_SESSION_TYPE")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("x11"))
-        && current_env
+        && explicit_env
             .get("DISPLAY")
             .is_some_and(|value| !value.trim().is_empty())
-        && current_env
+        && explicit_env
             .get("WAYLAND_DISPLAY")
             .is_none_or(|value| value.trim().is_empty());
 
-    // When XDG_CURRENT_DESKTOP is already set in the process environment, do
-    // not import XDG_SESSION_DESKTOP, DESKTOP_SESSION, or another compositor's
-    // IPC socket from an ancestor process or user manager that may belong to a
-    // different outer desktop session (#639).
-    let explicit_current_desktop = current_env
+    // When XDG_CURRENT_DESKTOP was explicitly set before hydration, do not
+    // import XDG_SESSION_DESKTOP, DESKTOP_SESSION, or another compositor's IPC
+    // socket from an ancestor process or user manager that may belong to a
+    // different outer desktop session (#639). A value hydrated from an earlier
+    // source is not in explicit_env, so later sources can still fill missing
+    // session aliases and sockets for a stripped launch.
+    let explicit_current_desktop = explicit_env
         .get("XDG_CURRENT_DESKTOP")
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
@@ -2425,6 +2474,41 @@ pub(crate) mod tests {
         assert!(updates
             .iter()
             .any(|(key, value)| { *key == "HYPRLAND_INSTANCE_SIGNATURE" && value == "hypr_sig" }));
+    }
+
+    #[test]
+    fn desktop_env_hydration_allows_later_sources_after_hydrating_current_desktop() {
+        let explicit_env = HashMap::new();
+        let mut current_env = HashMap::new();
+        let ancestor_env = HashMap::from([("XDG_CURRENT_DESKTOP".to_string(), "uwsm".to_string())]);
+        let systemd_env = HashMap::from([
+            ("XDG_CURRENT_DESKTOP".to_string(), "niri".to_string()),
+            ("XDG_SESSION_DESKTOP".to_string(), "niri".to_string()),
+            ("DESKTOP_SESSION".to_string(), "niri".to_string()),
+            (
+                "NIRI_SOCKET".to_string(),
+                "/run/user/1000/niri.sock".to_string(),
+            ),
+        ]);
+
+        for (key, value) in
+            desktop_env_hydration_updates_with_explicit(&explicit_env, &current_env, &ancestor_env)
+        {
+            current_env.insert(key.to_string(), value);
+        }
+        let updates =
+            desktop_env_hydration_updates_with_explicit(&explicit_env, &current_env, &systemd_env);
+
+        assert!(!updates.iter().any(|(key, _)| *key == "XDG_CURRENT_DESKTOP"));
+        assert!(updates
+            .iter()
+            .any(|(key, value)| *key == "XDG_SESSION_DESKTOP" && value == "niri"));
+        assert!(updates
+            .iter()
+            .any(|(key, value)| *key == "DESKTOP_SESSION" && value == "niri"));
+        assert!(updates
+            .iter()
+            .any(|(key, value)| *key == "NIRI_SOCKET" && value == "/run/user/1000/niri.sock"));
     }
 
     #[test]
