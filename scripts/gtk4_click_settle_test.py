@@ -70,13 +70,16 @@ def run_private(binary):
         assert number, 'Xvfb did not start'
         with socket_tempdir('cul-settle-', [f'runtime/{INDICATOR_SOCKET}'], bus_dir='runtime') as tmp:
             env = os.environ.copy()
-            for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'GSETTINGS_BACKEND', 'XAUTHORITY'):
+            for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'GSETTINGS_BACKEND', 'XAUTHORITY',
+                        'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET',
+                        'SWAYSOCK', 'I3SOCK'):
                 env.pop(key, None)
             env.update(CUL_SETTLE_PRIVATE_BUS='1', DISPLAY=f':{number}', GDK_BACKEND='x11',
                        GSK_RENDERER='cairo', XDG_CONFIG_HOME=f'{tmp}/config',
                        XDG_RUNTIME_DIR=f'{tmp}/runtime', GIO_USE_VFS='local',
                        CU_DISABLE_ABS_POINTER='1', YDOTOOL_SOCKET=f'{tmp}/no-pointer.sock',
-                       XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Openbox')
+                       XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Openbox',
+                       XDG_SESSION_DESKTOP='openbox', DESKTOP_SESSION='openbox')
             for folder in ('config', 'runtime'):
                 Path(tmp, folder).mkdir(mode=0o700)
             config = private_bus_config(Path(tmp, 'bus.conf'), Path(tmp, 'runtime'),

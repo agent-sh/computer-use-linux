@@ -48,8 +48,10 @@ def main():
         # runtime/ is the server's runtime dir and the private bus's.
         with socket_tempdir('cul-click-test-', [f'runtime/{INDICATOR_SOCKET}'], bus_dir='runtime') as tmp:
             env = os.environ.copy()
-            env.update(CUL_CLICK_PRIVATE_BUS='1', XDG_CONFIG_HOME=tmp+'/config', XDG_RUNTIME_DIR=tmp+'/runtime', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1', CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER='1', YDOTOOL_SOCKET=tmp+'/no-pointer.sock', XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Openbox')
-            for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'GSETTINGS_BACKEND'):
+            env.update(CUL_CLICK_PRIVATE_BUS='1', XDG_CONFIG_HOME=tmp+'/config', XDG_RUNTIME_DIR=tmp+'/runtime', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1', CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER='1', YDOTOOL_SOCKET=tmp+'/no-pointer.sock', XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Openbox', XDG_SESSION_DESKTOP='openbox', DESKTOP_SESSION='openbox')
+            for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'GSETTINGS_BACKEND',
+                        'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET',
+                        'SWAYSOCK', 'I3SOCK'):
                 env.pop(key, None)
             for folder in ('config', 'runtime'):
                 Path(tmp, folder).mkdir(mode=0o700)

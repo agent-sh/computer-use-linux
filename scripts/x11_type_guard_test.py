@@ -61,7 +61,9 @@ def main():
                        XDG_CONFIG_HOME=scratch, XDG_RUNTIME_DIR=str(runtime),
                        COMPUTER_USE_LINUX_INDICATOR="0",
                        COMPUTER_USE_LINUX_SCREENSHOT_BACKEND="x11")
-            for key in ("AT_SPI_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY"):
+            for key in ("AT_SPI_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY",
+                        "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "UMBRIEL_SOCKET",
+                        "SWAYSOCK", "I3SOCK"):
                 env.pop(key, None)
             subprocess.run(["dbus-run-session", "--config-file", str(bus_config),
                             "--", sys.executable, __file__, binary],
@@ -69,6 +71,7 @@ def main():
             return
         env = os.environ.copy()
         env.update(XDG_SESSION_TYPE="x11", XDG_CURRENT_DESKTOP="Xvfb",
+                   XDG_SESSION_DESKTOP="Xvfb", DESKTOP_SESSION="xvfb",
                    COMPUTER_USE_LINUX_XDOTOOL_TYPE_DELAY_MS="30")
         shim_dir = Path(scratch) / "bin"
         shim_dir.mkdir()

@@ -155,7 +155,9 @@ def main():
         env = {
             'PATH': os.environ['PATH'], 'HOME': str(root / 'home'),
             'XDG_RUNTIME_DIR': str(root / 'run'), 'XDG_CONFIG_HOME': str(root / 'config'),
-            'XDG_SESSION_TYPE': 'x11', 'GDK_BACKEND': 'x11', 'GSK_RENDERER': 'cairo',
+            'XDG_SESSION_TYPE': 'x11', 'XDG_CURRENT_DESKTOP': 'Openbox',
+            'XDG_SESSION_DESKTOP': 'openbox', 'DESKTOP_SESSION': 'openbox',
+            'GDK_BACKEND': 'x11', 'GSK_RENDERER': 'cairo',
             'GSETTINGS_BACKEND': 'keyfile', 'LANG': 'C.UTF-8',
         }
         subprocess.run(['xvfb-run', '-a', 'dbus-run-session', '--config-file', str(config), '--',

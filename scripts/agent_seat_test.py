@@ -203,9 +203,10 @@ def xvfb(cleanup):
 def run_x11(binary, root):
     failures = []
     with contextlib.ExitStack() as cleanup:
-        env = dict(os.environ, XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='openbox', GDK_BACKEND='x11',
+        env = dict(os.environ, XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='openbox',
+                   XDG_SESSION_DESKTOP='openbox', DESKTOP_SESSION='openbox', GDK_BACKEND='x11',
                    COMPUTER_USE_LINUX_INDICATOR='0', AT_SPI_BUS_ADDRESS='unix:path=' + str(root / 'no-a11y'))
-        for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET'):
+        for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET'):
             env.pop(key, None)
         scrub(env, root)
         env['DISPLAY'] = xvfb(cleanup)
@@ -364,8 +365,9 @@ def run_sway(binary, root):
                           'mode "resize" {\n    bindsym h resize shrink width 10px\n    bindsym Escape mode default\n}\n')
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_LIBINPUT_NO_DEVICES='1',
                    WLR_RENDERER='pixman', XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='sway',
+                   XDG_SESSION_DESKTOP='sway', DESKTOP_SESSION='sway',
                    COMPUTER_USE_LINUX_INDICATOR='0')
-        for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET'):
+        for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET'):
             env.pop(key, None)
         scrub(env, root)
         sway = subprocess.Popen(SWAY.split() + ['-c', str(config)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

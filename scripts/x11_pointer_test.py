@@ -127,10 +127,13 @@ def run(binary, root):
     failures = []
     with contextlib.ExitStack() as cleanup:
         env = dict(os.environ, XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Xvfb',
+                   XDG_SESSION_DESKTOP='Xvfb', DESKTOP_SESSION='xvfb',
                    GDK_BACKEND='x11', COMPUTER_USE_LINUX_INDICATOR='0', COMPUTER_USE_LINUX_SCREENSHOT_BACKEND='x11',
                    AT_SPI_BUS_ADDRESS='unix:path=' + str(root / 'no-a11y'))
         for key in tuple(env):
-            if key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DISPLAY', 'CU_DISABLE_ABS_POINTER') or key.startswith('COMPUTER_USE_LINUX_FORCE_'):
+            if key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DISPLAY', 'CU_DISABLE_ABS_POINTER',
+                       'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET',
+                       'SWAYSOCK', 'I3SOCK') or key.startswith('COMPUTER_USE_LINUX_FORCE_'):
                 env.pop(key, None)
         env['DISPLAY'] = xvfb(env, cleanup)
         other = dict(env, DISPLAY=xvfb(env, cleanup))

@@ -647,13 +647,19 @@ fn hydrate_desktop_env_from_map(process_env: &HashMap<String, String>) {
     }
 }
 
+fn desktop_tokens_contain(value: &str, expected: &str) -> bool {
+    value
+        .split([':', ';', ','])
+        .any(|token| token.trim().eq_ignore_ascii_case(expected))
+}
+
 fn desktop_env_hydration_updates(
     current_env: &HashMap<String, String>,
     source_env: &HashMap<String, String>,
 ) -> Vec<(&'static str, String)> {
     // A nested X11 desktop can share a user manager with a Wayland host.
     // Preserve its complete process-local session instead of grafting the
-    // host's WAYLAND_DISPLAY onto it.
+    // host's Wayland display or compositor sockets onto it.
     let preserve_native_x11 = current_env
         .get("XDG_SESSION_TYPE")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("x11"))
@@ -664,15 +670,48 @@ fn desktop_env_hydration_updates(
             .get("WAYLAND_DISPLAY")
             .is_none_or(|value| value.trim().is_empty());
 
+    // When XDG_CURRENT_DESKTOP is already set in the process environment, do
+    // not import XDG_SESSION_DESKTOP, DESKTOP_SESSION, or another compositor's
+    // IPC socket from an ancestor process or user manager that may belong to a
+    // different outer desktop session (#639).
+    let explicit_current_desktop = current_env
+        .get("XDG_CURRENT_DESKTOP")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+
     DESKTOP_ENV_KEYS
         .iter()
         .filter_map(|key| {
             if current_env
                 .get(*key)
                 .is_some_and(|value| !value.trim().is_empty())
-                || preserve_native_x11 && *key == "WAYLAND_DISPLAY"
+                || preserve_native_x11
+                    && matches!(
+                        *key,
+                        "WAYLAND_DISPLAY"
+                            | "HYPRLAND_INSTANCE_SIGNATURE"
+                            | "NIRI_SOCKET"
+                            | "UMBRIEL_SOCKET"
+                    )
             {
                 return None;
+            }
+            if let Some(desktop) = explicit_current_desktop {
+                match *key {
+                    "DESKTOP_SESSION" | "XDG_SESSION_DESKTOP" => return None,
+                    "HYPRLAND_INSTANCE_SIGNATURE"
+                        if !desktop_tokens_contain(desktop, "hyprland") =>
+                    {
+                        return None;
+                    }
+                    "NIRI_SOCKET" if !desktop_tokens_contain(desktop, "niri") => {
+                        return None;
+                    }
+                    "UMBRIEL_SOCKET" if !desktop_tokens_contain(desktop, "umbriel") => {
+                        return None;
+                    }
+                    _ => {}
+                }
             }
             source_env
                 .get(*key)
@@ -2313,6 +2352,18 @@ pub(crate) mod tests {
         let host_env = HashMap::from([
             ("WAYLAND_DISPLAY".to_string(), "wayland-0".to_string()),
             (
+                "HYPRLAND_INSTANCE_SIGNATURE".to_string(),
+                "host_hypr".to_string(),
+            ),
+            (
+                "NIRI_SOCKET".to_string(),
+                "/run/user/1000/niri.sock".to_string(),
+            ),
+            (
+                "UMBRIEL_SOCKET".to_string(),
+                "/run/user/1000/umbriel.sock".to_string(),
+            ),
+            (
                 "XDG_CURRENT_DESKTOP".to_string(),
                 "ubuntu:GNOME".to_string(),
             ),
@@ -2320,10 +2371,60 @@ pub(crate) mod tests {
 
         let updates = desktop_env_hydration_updates(&current_env, &host_env);
 
-        assert!(!updates.iter().any(|(key, _)| *key == "WAYLAND_DISPLAY"));
+        for wayland_key in [
+            "WAYLAND_DISPLAY",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "NIRI_SOCKET",
+            "UMBRIEL_SOCKET",
+        ] {
+            assert!(!updates.iter().any(|(key, _)| *key == wayland_key));
+        }
         assert!(updates
             .iter()
             .any(|(key, value)| { *key == "XDG_CURRENT_DESKTOP" && value == "ubuntu:GNOME" }));
+    }
+
+    #[test]
+    fn desktop_env_hydration_preserves_explicit_current_desktop() {
+        let current_env = HashMap::from([
+            ("XDG_CURRENT_DESKTOP".to_string(), "Hyprland".to_string()),
+            ("XDG_SESSION_TYPE".to_string(), "wayland".to_string()),
+        ]);
+        let host_env = HashMap::from([
+            ("XDG_CURRENT_DESKTOP".to_string(), "GNOME".to_string()),
+            ("XDG_SESSION_DESKTOP".to_string(), "gnome".to_string()),
+            ("DESKTOP_SESSION".to_string(), "gnome".to_string()),
+            (
+                "HYPRLAND_INSTANCE_SIGNATURE".to_string(),
+                "hypr_sig".to_string(),
+            ),
+            (
+                "NIRI_SOCKET".to_string(),
+                "/run/user/1000/niri.sock".to_string(),
+            ),
+            (
+                "UMBRIEL_SOCKET".to_string(),
+                "/run/user/1000/umbriel.sock".to_string(),
+            ),
+        ]);
+
+        let updates = desktop_env_hydration_updates(&current_env, &host_env);
+
+        for excluded in [
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "DESKTOP_SESSION",
+            "NIRI_SOCKET",
+            "UMBRIEL_SOCKET",
+        ] {
+            assert!(
+                !updates.iter().any(|(key, _)| *key == excluded),
+                "unexpected hydration for {excluded}: {updates:?}"
+            );
+        }
+        assert!(updates
+            .iter()
+            .any(|(key, value)| { *key == "HYPRLAND_INSTANCE_SIGNATURE" && value == "hypr_sig" }));
     }
 
     #[test]

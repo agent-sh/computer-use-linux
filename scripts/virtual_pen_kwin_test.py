@@ -94,6 +94,7 @@ def guest(binary):
     runtime.mkdir(parents=True, exist_ok=True)
     os.chmod(runtime, 0o700)
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='KDE',
+               XDG_SESSION_DESKTOP='KDE', DESKTOP_SESSION='plasma',
                COMPUTER_USE_LINUX_INDICATOR='0', AT_SPI_BUS_ADDRESS='unix:path=/nonexistent', NO_AT_BRIDGE='1')
     env.pop('DISPLAY', None)
     with contextlib.ExitStack() as cleanup:

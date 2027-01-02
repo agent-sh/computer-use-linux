@@ -68,14 +68,15 @@ class CaptureOrderTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=sys.argv[3])))
         self.capture_log = self.root/'capture.log'
         self.env = dict(os.environ, XDG_RUNTIME_DIR=str(self.root),
-            XDG_CURRENT_DESKTOP='Hyprland', XDG_SESSION_TYPE='wayland',
+            XDG_CURRENT_DESKTOP='Hyprland', XDG_SESSION_DESKTOP='Hyprland',
+            DESKTOP_SESSION='hyprland', XDG_SESSION_TYPE='wayland',
             HYPRLAND_INSTANCE_SIGNATURE='fixture',
             XDG_CACHE_HOME=str(self.root/'cache'), XDG_CONFIG_HOME=str(self.root/'config'),
             CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_INDICATOR='0',
             COMPUTER_USE_LINUX_SCREENSHOT_BACKEND='gnome-screenshot',
             PATH=str(self.root)+':/usr/bin:/bin')
         for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'AT_SPI_BUS_ADDRESS', 'NIRI_SOCKET',
-                     'SWAYSOCK', 'I3SOCK', 'COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND'):
+                     'SWAYSOCK', 'I3SOCK', 'UMBRIEL_SOCKET', 'COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND'):
             self.env.pop(name, None)
         for name in ('systemctl', 'gdbus', 'xdotool', 'wtype', 'xrandr', 'ydotool', 'ydotoold',
                      'grim', 'kscreen-doctor', 'swaymsg', 'i3-msg', 'niri'):

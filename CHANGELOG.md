@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The bundled `computer-use-linux` skill now opens its procedure with a five-step control loop covering pre-action scoping, semantic targeting, same-turn verification, consequential-action confirmation, and avoiding blind retries (#638). Thanks to [@kmaba](https://github.com/kmaba).
+
+### Fixed
+
+- Process-tree and systemd session hydration no longer import `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`, or foreign Wayland compositor sockets when `XDG_CURRENT_DESKTOP` is already set. Explicit native X11 sessions also block outer Wayland compositor sockets alongside `WAYLAND_DISPLAY`, and isolated desktop test fixtures now set all three desktop identity variables so tests pass on GNOME and other Wayland hosts (#639). Thanks to [@rubin55](https://github.com/rubin55).
+
 ## [0.7.83] - 2027-01-01
 
 ### Changed

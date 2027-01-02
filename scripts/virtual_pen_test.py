@@ -324,9 +324,12 @@ def run(binary, root, tty):
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime),
                    XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                    XDG_CACHE_HOME=str(root / 'cache'), XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='GNOME',
+                   XDG_SESSION_DESKTOP='gnome', DESKTOP_SESSION='gnome',
                    WAYLAND_DISPLAY=DISPLAY_NAME, GDK_BACKEND='wayland', COMPUTER_USE_LINUX_INDICATOR='0',
                    AT_SPI_BUS_ADDRESS='unix:path=' + str(root / 'no-a11y'), NO_AT_BRIDGE='1')
-        env.pop('DISPLAY', None)
+        for key in ('DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET',
+                    'SWAYSOCK', 'I3SOCK'):
+            env.pop(key, None)
         # The bus starts dconf-service, which writes settings under the
         # bus's own XDG_CONFIG_HOME: give it the fixture's.
         bus = subprocess.Popen(['dbus-daemon', '--config-file', str(config), '--nofork', '--print-address=1'],
@@ -380,7 +383,8 @@ def run(binary, root, tty):
         launcher = root / 'shell.sh'
         exports = ' '.join(f"{key}='{env[key]}'" for key in (
             'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
-            'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'GSETTINGS_SCHEMA_DIR'))
+            'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION',
+            'GSETTINGS_SCHEMA_DIR'))
         launcher.write_text(f'#!/bin/bash\nexport {exports}\nexec gnome-shell --wayland --display-server '
                             f'{"" if xwayland else "--no-x11 "}--wayland-display={DISPLAY_NAME} > {root}/shell.log 2>&1\n')
         launcher.chmod(0o755)

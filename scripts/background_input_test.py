@@ -153,6 +153,7 @@ def server_env(tmp, **extra):
     input cannot type anywhere."""
     env = os.environ.copy()
     for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS',
+                'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET', 'SWAYSOCK', 'I3SOCK',
                 'PIXELFLUX_CU', 'PIXELFLUX_CU_TOKEN', 'COMPUTER_USE_LINUX_DEVTOOLS', 'TMUX', 'STY', 'KITTY_LISTEN_ON',
                 'WEZTERM_UNIX_SOCKET', 'COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND'):
         env.pop(key, None)
@@ -166,7 +167,8 @@ def server_env(tmp, **extra):
         stub.chmod(0o755)
     env.update(DISPLAY=':9999', WAYLAND_DISPLAY='cul-no-display', PATH=f'{stubs}:{env.get("PATH", "")}')
     env.update(COMPUTER_USE_LINUX_INDICATOR='0', XDG_RUNTIME_DIR=f'{tmp}/runtime', XDG_SESSION_TYPE='tty',
-               XDG_CURRENT_DESKTOP='none', YDOTOOL_SOCKET=f'{tmp}/no-ydotool.sock', CU_DISABLE_ABS_POINTER='1',
+               XDG_CURRENT_DESKTOP='none', XDG_SESSION_DESKTOP='none', DESKTOP_SESSION='none',
+               YDOTOOL_SOCKET=f'{tmp}/no-ydotool.sock', CU_DISABLE_ABS_POINTER='1',
                COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER='1')
     env.update(extra)
     return env
@@ -221,7 +223,8 @@ def atspi():
             try:
                 wait_for(lambda: Path(f'/tmp/.X11-unix/X{display[1:]}').exists(), 'Xvfb')
                 env = server_env(tmp, CUL_BG_PRIVATE_BUS='1', DISPLAY=display, XDG_SESSION_TYPE='x11',
-                                 XDG_CURRENT_DESKTOP='Openbox', XDG_CONFIG_HOME=f'{tmp}/config',
+                                 XDG_CURRENT_DESKTOP='Openbox', XDG_SESSION_DESKTOP='openbox',
+                                 DESKTOP_SESSION='openbox', XDG_CONFIG_HOME=f'{tmp}/config',
                                  GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1', CUL_BG_TMP=tmp)
                 for key in ('AT_SPI_BUS_ADDRESS', 'GSETTINGS_BACKEND', 'DBUS_SESSION_BUS_ADDRESS'):
                     env.pop(key, None)

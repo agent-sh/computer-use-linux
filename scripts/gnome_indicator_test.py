@@ -85,13 +85,16 @@ def run_private(directory):
                                      self.method, None, None)
             self.addCleanup(self.cancel_timers)
             self.env = dict(os.environ, XDG_RUNTIME_DIR=str(self.root),
-                XDG_CURRENT_DESKTOP='GNOME', XDG_SESSION_DESKTOP='gnome', XDG_SESSION_TYPE='wayland',
+                XDG_CURRENT_DESKTOP='GNOME', XDG_SESSION_DESKTOP='gnome', DESKTOP_SESSION='gnome',
+                XDG_SESSION_TYPE='wayland',
                 XDG_CACHE_HOME=str(self.root/'cache'), XDG_CONFIG_HOME=str(self.root/'config'),
                 CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_FORCE_YDOTOOL_KEYBOARD='1',
                 COMPUTER_USE_LINUX_INDICATOR='0', COMPUTER_USE_LINUX_SCREENSHOT_BACKEND='gnome-screenshot',
                 YDOTOOL_SOCKET=str(self.root/'input.sock'),
                 PATH=str(self.root)+':/usr/bin:/bin')
-            for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'AT_SPI_BUS_ADDRESS'):
+            for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'AT_SPI_BUS_ADDRESS',
+                         'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET', 'UMBRIEL_SOCKET',
+                         'SWAYSOCK', 'I3SOCK'):
                 self.env.pop(name, None)
             for name in ('systemctl', 'gdbus', 'xdotool', 'wtype', 'xrandr', 'ydotoold'):
                 self.command(name, '#!/bin/sh\nexit 1\n')

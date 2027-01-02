@@ -166,13 +166,15 @@ def run_private(directory):
     thread = threading.Thread(target=loop.run, daemon=True)
     thread.start()
     env = dict(os.environ, XDG_CURRENT_DESKTOP='COSMIC', XDG_SESSION_DESKTOP='COSMIC',
+               DESKTOP_SESSION='cosmic',
                XDG_SESSION_TYPE='wayland', WAYLAND_DISPLAY='fixture-no-real-display',
                COMPUTER_USE_LINUX_COSMIC_HELPER=str(helper), CU_DISABLE_ABS_POINTER='1',
                COMPUTER_USE_LINUX_FORCE_PORTAL_KEYBOARD='1', COMPUTER_USE_LINUX_INDICATOR='0',
                COMPUTER_USE_LINUX_SCREENSHOT_BACKEND='gnome-screenshot',
                CUL_TEST_STATE=str(state), CUL_TEST_REFUSE=str(refuse),
                PATH=str(directory)+':'+os.environ['PATH'])
-    for key in ('DISPLAY', 'AT_SPI_BUS_ADDRESS', 'COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER',
+    for key in ('DISPLAY', 'AT_SPI_BUS_ADDRESS', 'HYPRLAND_INSTANCE_SIGNATURE', 'NIRI_SOCKET',
+                'UMBRIEL_SOCKET', 'SWAYSOCK', 'I3SOCK', 'COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER',
                 'COMPUTER_USE_LINUX_FORCE_YDOTOOL_KEYBOARD'):
         env.pop(key, None)
     # A deterministic full-desktop capture. No screenshot service touches a real display.
